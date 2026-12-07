@@ -117,7 +117,7 @@ func TestModelCatalogEmptyAndTypedFailures(t *testing.T) {
 }
 
 func TestModelCatalogReasoningAndSiteImageRules(t *testing.T) {
-	const config = `{"agents":[{"name":"cli","models":["glm-5.3","GLM-5.3","kimi-k3","disabled","claude-opus-5.5","CLAUDE-sonnet-5.5","custom:claude-x|claude-x","deepseek-v4.1-flash","deepseek-v4.1-flash-sg","fallback","fallback-empty","default-invalid","no-reasoning"]}],"models":[
+	const config = `{"agents":[{"name":"cli","models":["glm-5.3","GLM-5.3","kimi-k3","disabled","claude-opus-5.5","CLAUDE-sonnet-5.5","custom:claude-x|claude-x","deepseek-v4.1-flash","deepseek-v4.1-flash-sg","fallback","fallback-empty","default-invalid","no-reasoning","glm-5.3-flash","glm-5.2","glm-5.4","glm-5.4-text"]}],"models":[
 		{"id":"glm-5.3","supportsImages":true},
 		{"id":"GLM-5.3","supportsImages":true},
 		{"id":"kimi-k3","supportsImages":true,"supportsReasoning":true,"onlyReasoning":true,"reasoning":{"effort":"medium"}},
@@ -130,15 +130,21 @@ func TestModelCatalogReasoningAndSiteImageRules(t *testing.T) {
 		{"id":"fallback","supportsReasoning":true,"reasoning":{"effort":"xhigh"}},
 		{"id":"fallback-empty","supportsReasoning":true,"reasoning":{"supportedEfforts":[],"effort":"invalid"}},
 		{"id":"default-invalid","reasoning":{"supportedEfforts":["high"],"defaultEffort":"invalid","effort":"high"}},
-		{"id":"no-reasoning","reasoning":{"effort":"high"}}
+		{"id":"no-reasoning","reasoning":{"effort":"high"}},
+		{"id":"glm-5.3-flash","supportsImages":true},
+		{"id":"glm-5.2","supportsImages":true},
+		{"id":"glm-5.4","supportsImages":true},
+		{"id":"glm-5.4-text","supportsImages":false}
 	]}`
 	for _, site := range []string{"workbuddy", "workbuddy-ai"} {
 		t.Run(site, func(t *testing.T) {
 			models := parseCatalog(t, site, config)
-			if models[0].Images != (site == "workbuddy") || !models[1].Images || !models[2].Images || models[3].Images {
-				t.Fatal("supportsImages or case-sensitive international GLM suppression changed")
+			if models[0].Images != (site == "workbuddy") || !models[1].Images || !models[2].Images || models[3].Images ||
+				models[13].Images != (site == "workbuddy") || models[14].Images != (site == "workbuddy") ||
+				!models[15].Images || models[16].Images {
+				t.Fatal("supportsImages or international text-only GLM rules changed")
 			}
-			wants := [][]string{nil, nil, {"low", "medium", "high", "max"}, {"high"}, {"none", "low", "xhigh", "max"}, {"none", "max"}, {"none", "high"}, {"none", "low", "high", "max"}, {"none", "low", "high", "max"}, {"none", "low", "high", "xhigh", "max"}, {"none", "low", "high", "max"}, {"none", "high"}, nil}
+			wants := [][]string{nil, nil, {"low", "medium", "high", "max"}, {"high"}, {"none", "low", "xhigh", "max"}, {"none", "max"}, {"none", "high"}, {"none", "low", "high", "max"}, {"none", "low", "high", "max"}, {"none", "low", "high", "xhigh", "max"}, {"none", "low", "high", "max"}, {"none", "high"}, nil, nil, nil, nil, nil}
 			if site == "workbuddy-ai" {
 				wants[4] = []string{"none", "low", "xhigh"}
 			}

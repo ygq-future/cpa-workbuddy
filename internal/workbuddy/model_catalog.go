@@ -249,7 +249,16 @@ func catalogID(id string) bool {
 }
 
 func catalogImages(siteID, id string, declared bool) bool {
-	return declared && (siteID != "workbuddy-ai" || !strings.HasPrefix(id, "glm-"))
+	if !declared {
+		return false
+	}
+	if siteID == "workbuddy-ai" {
+		switch id {
+		case "glm-5.3-flash", "glm-5.3", "glm-5.2":
+			return false
+		}
+	}
+	return true
 }
 
 // messagesModel is the reference source route classifier, independent of the

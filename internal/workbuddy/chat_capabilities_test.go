@@ -11,7 +11,7 @@ import (
 	"cpa-workbuddy/internal/workbuddy"
 )
 
-const chatCapabilityConfig = `{"agents":[{"name":"cli","models":["common","glm-5.3","locked","deepseek-v4.1-flash","deepseek-v4.1-flash-sg","claude-opus-5.5"]}],"models":[{"id":"common","maxInputTokens":128000,"maxOutputTokens":8192,"supportsImages":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":true}},{"id":"glm-5.3","supportsImages":true},{"id":"locked","onlyReasoning":true,"reasoning":{"supportedEfforts":["high"],"canDisableThinking":false}},{"id":"deepseek-v4.1-flash","onlyReasoning":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":false}},{"id":"deepseek-v4.1-flash-sg","onlyReasoning":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":false}},{"id":"claude-opus-5.5","supportsImages":true,"reasoning":{"supportedEfforts":["high"]}}]}`
+const chatCapabilityConfig = `{"agents":[{"name":"cli","models":["common","glm-5.3","glm-5.4","locked","deepseek-v4.1-flash","deepseek-v4.1-flash-sg","claude-opus-5.5"]}],"models":[{"id":"common","maxInputTokens":128000,"maxOutputTokens":8192,"supportsImages":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":true}},{"id":"glm-5.3","supportsImages":true},{"id":"glm-5.4","supportsImages":true},{"id":"locked","onlyReasoning":true,"reasoning":{"supportedEfforts":["high"],"canDisableThinking":false}},{"id":"deepseek-v4.1-flash","onlyReasoning":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":false}},{"id":"deepseek-v4.1-flash-sg","onlyReasoning":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":false}},{"id":"claude-opus-5.5","supportsImages":true,"reasoning":{"supportedEfforts":["high"]}}]}`
 
 func discoverChatCapabilities(t *testing.T, site, enterprise, config string) (workbuddy.AuthData, workbuddy.ModelResponse) {
 	t.Helper()
@@ -62,6 +62,10 @@ func TestChatCapabilityImagesFollowAccountAndSite(t *testing.T) {
 			}
 			if site == "workbuddy" {
 				executeRequestProtocol(t, s, requestProtocolInput(auth, prefix+"glm-5.3", payload))
+			}
+			glm54Body := requestProtocolBody(t, executeRequestProtocol(t, s, requestProtocolInput(auth, prefix+"glm-5.4", payload)))
+			if len(glm54Body) == 0 {
+				t.Fatal("glm-5.4 image execution produced empty body")
 			}
 			textOnly, _ := discoverChatCapabilities(t, site, "text", `{"agents":[{"name":"cli","models":["common"]}],"models":[{"id":"common","supportsImages":false}]}`)
 			for _, tc := range []struct {
@@ -153,7 +157,10 @@ func TestChatCapabilityModelPublicationMatchesExecutableRoutes(t *testing.T) {
 				}
 			}
 			if site == "workbuddy-ai" && strings.HasSuffix(model.ID, "glm-5.3") && !reflect.DeepEqual(model.SupportedInputModalities, []string{"text"}) {
-				t.Fatal("international GLM advertised images")
+				t.Fatal("international GLM-5.3 advertised images")
+			}
+			if strings.HasSuffix(model.ID, "glm-5.4") && !reflect.DeepEqual(model.SupportedInputModalities, []string{"text", "image"}) {
+				t.Fatalf("glm-5.4 modalities=%v, want [text image]", model.SupportedInputModalities)
 			}
 			if strings.HasSuffix(model.ID, "locked") && (model.Thinking == nil || model.Thinking.ZeroAllowed || !reflect.DeepEqual(model.Thinking.Levels, []string{"high"})) {
 				t.Fatal("locked model advertised disable")

@@ -848,6 +848,10 @@ func (c *controller) commitRange(commitRange string, allowEmpty bool) error {
 		}
 		return errors.New("commit range selected no commits")
 	}
+	return c.validateCommits(commits)
+}
+
+func (c *controller) validateCommits(commits []string) error {
 	for _, commit := range commits {
 		message, err := c.execute([]string{"git", "show", "-s", "--format=%B", commit}, runPolicy{})
 		if err != nil {
@@ -909,8 +913,11 @@ func (c *controller) githubEventMessages() error {
 		return err
 	}
 	var event struct {
-		Before      string `json:"before"`
-		After       string `json:"after"`
+		Before  string `json:"before"`
+		After   string `json:"after"`
+		Commits []struct {
+			ID string `json:"id"`
+		} `json:"commits"`
 		PullRequest struct {
 			Base struct {
 				SHA string `json:"sha"`
@@ -923,25 +930,38 @@ func (c *controller) githubEventMessages() error {
 	if err := json.Unmarshal(data, &event); err != nil {
 		return err
 	}
-	var commitRange string
 	switch os.Getenv("GITHUB_EVENT_NAME") {
 	case "pull_request":
 		if !validObjectID(event.PullRequest.Base.SHA) || !validObjectID(event.PullRequest.Head.SHA) {
 			return errors.New("pull_request event requires valid base and head commit IDs")
 		}
-		commitRange = event.PullRequest.Base.SHA + ".." + event.PullRequest.Head.SHA
+		return c.commitMessages("", event.PullRequest.Base.SHA+".."+event.PullRequest.Head.SHA)
 	case "push":
 		if !validObjectID(event.Before) || !validObjectID(event.After) {
 			return errors.New("push event requires valid before and after commit IDs")
 		}
-		commitRange = event.After
-		if strings.Trim(event.Before, "0") != "" {
-			commitRange = event.Before + ".." + event.After
+		if strings.Trim(event.After, "0") == "" {
+			return nil
 		}
+		if strings.Trim(event.Before, "0") != "" {
+			if _, ok := c.optional("git", "cat-file", "-e", event.Before+"^{commit}"); ok {
+				return c.commitMessages("", event.Before+".."+event.After)
+			}
+		}
+		commits := make([]string, 0, len(event.Commits))
+		for _, item := range event.Commits {
+			if !validObjectID(item.ID) {
+				return errors.New("push event requires valid commit IDs")
+			}
+			commits = append(commits, item.ID)
+		}
+		if len(commits) == 0 {
+			commits = []string{event.After}
+		}
+		return c.validateCommits(commits)
 	default:
 		return errors.New("commit message CI accepts pull_request and push events")
 	}
-	return c.commitMessages("", commitRange)
 }
 
 func validObjectID(value string) bool {

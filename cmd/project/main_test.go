@@ -192,10 +192,22 @@ func (f fixture) execute(t *testing.T, arguments ...string) commandResult {
 
 func (f fixture) run(t *testing.T, executable string, arguments ...string) commandResult {
 	t.Helper()
+	return f.runWithEnv(t, nil, executable, arguments...)
+}
+
+func (f fixture) runWithEnv(t *testing.T, extraEnv map[string]string, executable string, arguments ...string) commandResult {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, executable, arguments...)
 	command.Dir = f.root
+	if len(extraEnv) > 0 {
+		env := os.Environ()
+		for k, v := range extraEnv {
+			env = append(env, k+"="+v)
+		}
+		command.Env = env
+	}
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr
@@ -364,6 +376,49 @@ func TestQualityValidatesPendingCommitMessages(t *testing.T) {
 
 	f.git(t, "commit", "--amend", "--allow-empty", "-m", "fix: ship the panel")
 	requireSuccess(t, f.execute(t, "quality", "--stage", "version"))
+}
+
+func (f fixture) gitOutput(t *testing.T, arguments ...string) string {
+	t.Helper()
+	result := f.run(t, "git", arguments...)
+	if result.code != 0 {
+		t.Fatalf("git %q: exit %d\nstdout:\n%s\nstderr:\n%s", arguments, result.code, result.stdout, result.stderr)
+	}
+	return strings.TrimSpace(result.stdout)
+}
+
+func TestCommitMessageGitHubPushEvent(t *testing.T) {
+	f := newFixture(t)
+	f.initRepository(t)
+	base := f.gitOutput(t, "rev-parse", "HEAD")
+
+	f.git(t, "commit", "--allow-empty", "-m", "fix: first push commit")
+	after := f.gitOutput(t, "rev-parse", "HEAD")
+
+	eventPath := filepath.Join(f.root, "event.json")
+	env := map[string]string{
+		"GITHUB_EVENT_NAME": "push",
+		"GITHUB_EVENT_PATH": eventPath,
+	}
+
+	// Standard push with reachable before SHA.
+	writeFixtureFile(t, eventPath, fmt.Sprintf(`{"before":%q,"after":%q}`, base, after))
+	requireSuccess(t, f.runWithEnv(t, env, controllerBinary, "commit-msg", "--github-event"))
+
+	// Force-push where before SHA was rewritten away and is missing from the clone.
+	missingBefore := strings.Repeat("a", 40)
+	writeFixtureFile(t, eventPath, fmt.Sprintf(`{"before":%q,"after":%q,"commits":[{"id":%q}]}`, missingBefore, after, after))
+	requireSuccess(t, f.runWithEnv(t, env, controllerBinary, "commit-msg", "--github-event"))
+
+	// Force-push without commits array falls back to validating after SHA alone.
+	writeFixtureFile(t, eventPath, fmt.Sprintf(`{"before":%q,"after":%q}`, missingBefore, after))
+	requireSuccess(t, f.runWithEnv(t, env, controllerBinary, "commit-msg", "--github-event"))
+
+	// Force-push carrying an invalid commit in commits list still fails.
+	f.git(t, "commit", "--allow-empty", "-m", "bad subject")
+	badAfter := f.gitOutput(t, "rev-parse", "HEAD")
+	writeFixtureFile(t, eventPath, fmt.Sprintf(`{"before":%q,"after":%q,"commits":[{"id":%q},{"id":%q}]}`, missingBefore, badAfter, after, badAfter))
+	requireFailure(t, f.runWithEnv(t, env, controllerBinary, "commit-msg", "--github-event"), "invalid Conventional Commit")
 }
 
 func TestQualityIgnoresCommitsOfEnclosingRepository(t *testing.T) {

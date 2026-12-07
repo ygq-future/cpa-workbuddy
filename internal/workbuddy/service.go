@@ -29,6 +29,11 @@ type Error struct {
 	HTTPStatus   int
 	UpstreamCode string
 	RetryAfter   string
+	// CredentialScoped marks failures that exhaust the whole credential
+	// across all models (for example account-wide credit exhaustion) instead
+	// of only the requested model. CPA honors it on 429 responses.
+	CredentialScoped bool
+	modelResetAt     time.Time
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -115,6 +120,8 @@ type Service struct {
 	schedWake    chan struct{}
 	schedState   SchedulerStatus
 	usage        *usageTracker
+	cooldownMu   sync.Mutex
+	cooldowns    map[modelCooldownKey]ModelCooldown
 }
 
 func New() *Service {
@@ -158,6 +165,9 @@ func (s *Service) Close() {
 		s.refreshes = nil
 		s.mu.Unlock()
 		s.compatibility.clear()
+		s.cooldownMu.Lock()
+		s.cooldowns = nil
+		s.cooldownMu.Unlock()
 	})
 }
 

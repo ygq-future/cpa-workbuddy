@@ -1521,6 +1521,28 @@
       overflow-wrap: anywhere;
     }
 
+    .model-cooldown-strip {
+      color: var(--amber-text);
+      background: color-mix(in srgb, var(--amber-text) 8%, transparent);
+      border: 1px solid color-mix(in srgb, var(--amber-text) 30%, transparent);
+      border-radius: 9px;
+      padding: 8px 10px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.6;
+      overflow-wrap: anywhere;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .model-cooldown-strip-compact {
+      margin-top: 4px;
+      padding: 4px 8px;
+      border-radius: 7px;
+      font-size: 11px;
+      line-height: 1.45;
+    }
+
     .quota-idle-strip {
       border: 1px dashed var(--border-color);
       border-radius: 10px;
@@ -4754,6 +4776,55 @@
       return d.toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
     }
 
+    function formatRemaining(iso) {
+      if (!iso) return "";
+      const ms = new Date(iso).getTime() - Date.now();
+      if (!Number.isFinite(ms) || ms <= 0) return "即将恢复";
+      const mins = Math.ceil(ms / 60000);
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      if (h >= 24) {
+        const d = Math.floor(h / 24);
+        const remH = h % 24;
+        return `剩 ${d}天${remH ? remH + "小时" : ""}`;
+      }
+      if (h > 0) return `剩 ${h}小时${m}分`;
+      return `剩 ${m}分钟`;
+    }
+
+    function hasModelCooldowns(acc) {
+      return Array.isArray(acc && acc.model_cooldowns) && acc.model_cooldowns.length > 0;
+    }
+
+    function isModelCooldownOnly(acc) {
+      if (!hasModelCooldowns(acc)) return false;
+      const statusText = String(acc.status || "").trim().toLowerCase();
+      if (/^(invalid|revoked|banned)$/.test(statusText)) return false;
+      if (acc.error) return false;
+      if (acc.quota && Number(acc.quota.total || 0) > 0 && Number(acc.quota.remaining || 0) <= 0) return false;
+      const msg = String(acc.status_message || "").trim();
+      if (!msg) return true;
+      return /(?:upstream code 6004|usage frequency limit|usage resets at|transient_rate_limit)/i.test(msg);
+    }
+
+    function buildModelCooldownStrip(acc, compact) {
+      if (!hasModelCooldowns(acc)) return null;
+      const strip = document.createElement("div");
+      strip.className = compact ? "model-cooldown-strip model-cooldown-strip-compact" : "model-cooldown-strip";
+      for (const c of acc.model_cooldowns) {
+        const line = document.createElement("div");
+        const label = document.createElement("span");
+        label.textContent = "冷却中";
+        label.style.fontWeight = "600";
+        line.appendChild(label);
+        const detail = document.createElement("span");
+        const reason = c.reason ? (" · " + c.reason) : "";
+        detail.textContent = " " + (c.model || "--") + reason + " · 恢复于 " + formatTime(c.reset_at) + "（" + formatRemaining(c.reset_at) + "）";
+        line.appendChild(detail);
+        strip.appendChild(line);
+      }
+      return strip;
+    }
     function makeBadge(text, cls, withDot) {
       const span = document.createElement("span");
       span.className = "badge " + cls;
@@ -4818,6 +4889,9 @@
       if (acc.disabled) return { cls: "pulse-disabled", label: "已禁用" };
       const statusText = String(acc.status || "").trim().toLowerCase();
       if (acc.unavailable || /^(error|invalid|revoked|banned|failed|unavailable)$/.test(statusText)) {
+        if (isModelCooldownOnly(acc)) {
+          return { cls: "pulse-warning", label: "模型冷却" };
+        }
         return { cls: "pulse-problem", label: "不可用" };
       }
       if (acc.error) {
@@ -5096,7 +5170,10 @@
 
     function buildAccountStatusBadge(acc) {
       if (acc.disabled) return makeBadge("已禁用", "badge-subtle", true);
-      if (acc.unavailable) return makeBadge("不可用", "badge-danger", true);
+      if (acc.unavailable) {
+        if (isModelCooldownOnly(acc)) return makeBadge("模型冷却中", "badge-warning", true);
+        return makeBadge("不可用", "badge-danger", true);
+      }
       if (acc.error && !acc.quota) return makeBadge("异常", "badge-danger", true);
       if (acc.token_expired) return makeBadge("Token 过期", "badge-warning", true);
       if (acc.quota && Number(acc.quota.total || 0) > 0 && Number(acc.quota.remaining || 0) <= 0) {
@@ -5233,6 +5310,13 @@
       }
       card.appendChild(body);
 
+      // Model-scoped usage cooldowns (for example upstream 6004) with their
+      // real recovery instants, so operators can see when a model unlocks.
+      const cooldownStrip = buildModelCooldownStrip(acc, false);
+      if (cooldownStrip) {
+        card.appendChild(cooldownStrip);
+      }
+
       // Footer
       const footer = document.createElement("div");
       footer.className = "cred-footer";
@@ -5286,6 +5370,10 @@
       }
       metaLine.appendChild(buildAccountStatusBadge(acc));
       ident.appendChild(metaLine);
+      const listCooldownStrip = buildModelCooldownStrip(acc, true);
+      if (listCooldownStrip) {
+        ident.appendChild(listCooldownStrip);
+      }
       row.appendChild(ident);
 
       const meter = document.createElement("div");
@@ -5555,6 +5643,10 @@
       syncSegmentedIndicator(el("modelTierSegmented"), true);
 
       const kw = (el("modelsSearchInput").value || "").trim().toLowerCase();
+      const cooldownByModel = new Map();
+      for (const c of (currentModelsData.model_cooldowns || [])) {
+        if (c && c.model) cooldownByModel.set(String(c.model).toLowerCase(), c);
+      }
       const items = all
         .filter(m => {
           if (modelTierFilter === "free" && !isFreeModel(m)) return false;
@@ -5596,6 +5688,13 @@
         idEl.className = "model-id";
         idEl.textContent = fullId;
         idLine.appendChild(idEl);
+
+        const cooldown = cooldownByModel.get(fullId.toLowerCase());
+        if (cooldown) {
+          const coolTag = makeBadge("冷却至 " + formatTime(cooldown.reset_at), "badge-warning");
+          coolTag.title = "用量频率限制未重置（" + (cooldown.reason || "--") + "）· " + formatRemaining(cooldown.reset_at);
+          idLine.appendChild(coolTag);
+        }
 
         if (m.images) {
           const tag = document.createElement("span");

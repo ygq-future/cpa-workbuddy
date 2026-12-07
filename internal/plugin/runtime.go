@@ -98,6 +98,7 @@ type rpcError struct {
 	HTTPStatus        int         `json:"http_status,omitempty"`
 	UpstreamCode      string      `json:"upstream_code,omitempty"`
 	RetryAfterSeconds json.Number `json:"retry_after_seconds,omitempty"`
+	CredentialScoped  bool        `json:"credential_scoped,omitempty"`
 }
 
 type envelope struct {
@@ -327,7 +328,7 @@ func (r *Runtime) handleAuth(ctx context.Context, method string, raw []byte) []b
 				}
 				retry = json.Number(strconv.FormatInt(seconds, 10))
 			}
-			return marshal(envelope{Error: &rpcError{Code: detail.Code, Message: detail.Message, HTTPStatus: detail.HTTPStatus, UpstreamCode: detail.UpstreamCode, RetryAfterSeconds: retry}})
+			return marshal(envelope{Error: &rpcError{Code: detail.Code, Message: detail.Message, HTTPStatus: detail.HTTPStatus, UpstreamCode: detail.UpstreamCode, RetryAfterSeconds: retry, CredentialScoped: detail.CredentialScoped}})
 		}
 		return Failure("request_failed", "WorkBuddy request failed", 502)
 	}

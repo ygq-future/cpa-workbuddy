@@ -200,7 +200,7 @@ func (s *Service) execute(ctx context.Context, method string, raw []byte, call f
 			closeErr := cleanup()
 			if readErr != nil {
 				finish()
-				return nil, errors.Join(chatHTTPFailure(opened.StatusCode, opened.Headers, body), readErr, closeErr)
+				return nil, errors.Join(s.noteModelCooldown(req.AuthID, req.Model, chatHTTPFailure(opened.StatusCode, opened.Headers, body)), readErr, closeErr)
 			}
 			if closeErr != nil {
 				lease.reportCleanup("upstream", closeErr)
@@ -231,7 +231,7 @@ func (s *Service) execute(ctx context.Context, method string, raw []byte, call f
 				continue
 			}
 			finish()
-			return nil, errors.Join(chatHTTPFailure(opened.StatusCode, opened.Headers, body), closeErr)
+			return nil, errors.Join(s.noteModelCooldown(req.AuthID, req.Model, chatHTTPFailure(opened.StatusCode, opened.Headers, body)), closeErr)
 		}
 		if ctx.Err() != nil {
 			closeErr := cleanup()

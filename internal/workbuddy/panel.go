@@ -38,7 +38,9 @@ type DashboardAccount struct {
 	TokenExpired  bool               `json:"token_expired"`
 	Quota         *QuotaSnapshot     `json:"quota,omitempty"`
 	DailyStatus   *DailyActionResult `json:"daily_status,omitempty"`
-	Error         string             `json:"error,omitempty"`
+	// ModelCooldowns lists model-scoped usage windows that have not reopened yet.
+	ModelCooldowns []ModelCooldown `json:"model_cooldowns,omitempty"`
+	Error          string          `json:"error,omitempty"`
 }
 
 // DashboardResponse is returned by GET /v0/management/plugins/cpa-workbuddy/dashboard.
@@ -60,6 +62,8 @@ type AccountModelsResponse struct {
 	CapturedAt *time.Time     `json:"captured_at,omitempty"`
 	Source     string         `json:"source"`
 	Models     []CatalogModel `json:"models"`
+	// ModelCooldowns mirrors the dashboard's model cooldown list for the modal view.
+	ModelCooldowns []ModelCooldown `json:"model_cooldowns,omitempty"`
 }
 
 // ManagementResult is returned by Service.HandleManagement for plugin management/resource routes.
@@ -369,6 +373,7 @@ func (s *Service) buildDashboard(ctx context.Context, callbackID string, call fu
 				item.Quota = cached.Quota
 				item.DailyStatus = cached.DailyStatus
 			}
+			item.ModelCooldowns = s.modelCooldownsFor(e.ID, e.AuthIndex)
 
 			accounts[idx] = item
 		}(i, entry)
@@ -394,7 +399,9 @@ func (s *Service) refreshCredits(ctx context.Context, callbackID string, call fu
 		}
 		rec, rErr := s.resolveAuthRecord(ctx, callbackID, call, authIndex, nil)
 		var daily *DailyActionResult
+		var authID string
 		if rErr == nil {
+			authID = rec.Auth.ID
 			mu := s.accountLock(rec.AuthIndex)
 			mu.Lock()
 			if d, _, dErr := s.ProbeAccountDailyStatus(ctx, callbackID, call, rec); dErr == nil {
@@ -403,11 +410,12 @@ func (s *Service) refreshCredits(ctx context.Context, callbackID string, call fu
 			mu.Unlock()
 		}
 		return []DashboardAccount{{
-			AuthIndex:   authIndex,
-			Site:        snap.Site,
-			Scope:       snap.Scope,
-			Quota:       &snap,
-			DailyStatus: daily,
+			AuthIndex:      authIndex,
+			Site:           snap.Site,
+			Scope:          snap.Scope,
+			Quota:          &snap,
+			DailyStatus:    daily,
+			ModelCooldowns: s.modelCooldownsFor(authID, authIndex),
 		}}, nil
 	}
 
@@ -441,13 +449,14 @@ func (s *Service) fetchAccountModels(ctx context.Context, callbackID string, cal
 		capturedAt := rec.Stored.ModelSnapshot.CapturedAt.UTC()
 		models := filterCatalogModels(rec.Site.id, rec.Stored.ModelSnapshot.Models)
 		return AccountModelsResponse{
-			AuthIndex:  rec.AuthIndex,
-			Label:      label,
-			Site:       rec.Site.id,
-			Prefix:     prefix,
-			CapturedAt: &capturedAt,
-			Source:     "snapshot",
-			Models:     models,
+			AuthIndex:      rec.AuthIndex,
+			Label:          label,
+			Site:           rec.Site.id,
+			Prefix:         prefix,
+			CapturedAt:     &capturedAt,
+			Source:         "snapshot",
+			Models:         models,
+			ModelCooldowns: s.modelCooldownsFor(rec.Auth.ID, authIndex),
 		}, nil
 	}
 
@@ -502,12 +511,13 @@ func (s *Service) fetchAccountModels(ctx context.Context, callbackID string, cal
 		}
 	}
 	return AccountModelsResponse{
-		AuthIndex:  rec.AuthIndex,
-		Label:      label,
-		Site:       rec.Site.id,
-		Prefix:     prefix,
-		CapturedAt: &now,
-		Source:     "live",
-		Models:     models,
+		AuthIndex:      rec.AuthIndex,
+		Label:          label,
+		Site:           rec.Site.id,
+		Prefix:         prefix,
+		CapturedAt:     &now,
+		Source:         "live",
+		Models:         models,
+		ModelCooldowns: s.modelCooldownsFor(rec.Auth.ID, authIndex),
 	}, nil
 }

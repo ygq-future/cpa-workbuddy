@@ -45,11 +45,8 @@ jobs:
         env:
           EXPECTED_TARGET: ${{ matrix.target }}
         run: test "$(go env GOOS)/$(go env GOARCH)" = "$EXPECTED_TARGET"
-      - name: Lint and test
-        run: >-
-          go run ./cmd/project quality
-          --stage tools --stage version --stage format --stage modules
-          --stage vet --stage lsp --stage lint --stage test
+      - name: Test
+        run: go run ./cmd/project quality --stage test
   commit-policy:
     runs-on: ubuntu-24.04
     env:
@@ -70,8 +67,25 @@ jobs:
           if test -n "$previous"; then
             go run ./cmd/project commit-msg --commit-range "$previous..$RELEASE_TAG"
           fi
+  static-gate:
+    runs-on: ubuntu-24.04
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+          set-safe-directory: false
+      - uses: ./.github/actions/toolchain
+      - name: Static gate
+        run: >-
+          go run ./cmd/project quality
+          --stage tools --stage version --stage format --stage modules
+          --stage vet --stage lsp --stage lint
   build:
-    needs: [lint-test, commit-policy]
+    # Run build in parallel with lint-test/static-gate; publish still gates on all of them.
     strategy:
       fail-fast: false
       matrix:
@@ -140,7 +154,7 @@ jobs:
           retention-days: 7
           overwrite: true
   publish:
-    needs: [build]
+    needs: [lint-test, commit-policy, static-gate, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

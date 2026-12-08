@@ -10,6 +10,27 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  static-gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          set-safe-directory: false
+      - uses: ./.github/actions/toolchain
+      - name: Static and event gate
+        if: github.event_name != 'workflow_dispatch'
+        run: >-
+          go run ./cmd/project quality --github-event
+          --stage tools --stage version --stage format --stage modules
+          --stage vet --stage lsp --stage lint
+      - name: Static gate
+        if: github.event_name == 'workflow_dispatch'
+        run: >-
+          go run ./cmd/project quality
+          --stage tools --stage version --stage format --stage modules
+          --stage vet --stage lsp --stage lint
   quality:
     strategy:
       fail-fast: false
@@ -38,24 +59,15 @@ jobs:
         env:
           EXPECTED_TARGET: ${{ matrix.target }}
         run: test "$(go env GOOS)/$(go env GOARCH)" = "$EXPECTED_TARGET"
-      - name: Native source and event gate
-        if: github.event_name != 'workflow_dispatch'
-        run: >-
-          go run ./cmd/project quality --github-event
-          --stage tools --stage version --stage format --stage modules
-          --stage vet --stage lsp --stage lint --stage test
-      - name: Native source gate
-        if: github.event_name == 'workflow_dispatch'
-        run: >-
-          go run ./cmd/project quality
-          --stage tools --stage version --stage format --stage modules
-          --stage vet --stage lsp --stage lint --stage test
+      - name: Native test gate
+        run: go run ./cmd/project quality --stage test
   quality-required:
     if: always()
-    needs: [quality]
+    needs: [static-gate, quality]
     runs-on: ubuntu-24.04
     steps:
-      - name: Require every native job
+      - name: Require static and native test jobs
         env:
-          RESULT: ${{ needs.quality.result }}
-        run: test "$RESULT" = success
+          STATIC_RESULT: ${{ needs.static-gate.result }}
+          TEST_RESULT: ${{ needs.quality.result }}
+        run: test "$STATIC_RESULT" = success && test "$TEST_RESULT" = success

@@ -232,6 +232,98 @@ func filterCatalogModels(siteID string, models []CatalogModel) []CatalogModel {
 	}
 	return out
 }
+
+var catalogRegionSuffixes = []string{
+	"-free", "-sg", "-hk", "-us", "-jp", "-cn", "-tw", "-kr", "-eu",
+}
+
+func canonicalModelID(id string) string {
+	cur := strings.TrimSpace(id)
+	for cur != "" {
+		lower := strings.ToLower(cur)
+		stripped := false
+		for _, suffix := range catalogRegionSuffixes {
+			if len(lower) > len(suffix) && strings.HasSuffix(lower, suffix) {
+				cur = cur[:len(cur)-len(suffix)]
+				stripped = true
+				break
+			}
+		}
+		if !stripped {
+			break
+		}
+	}
+	return cur
+}
+
+func isFreeCatalogModel(m CatalogModel) bool {
+	if m.CreditRate != nil && *m.CreditRate == 0 {
+		return true
+	}
+	return strings.Contains(strings.ToLower(m.ID), "free") || strings.Contains(strings.ToLower(m.Name), "free")
+}
+
+func aggregateCatalogModels(models []CatalogModel) []CatalogModel {
+	if len(models) == 0 {
+		return []CatalogModel{}
+	}
+	out := make([]CatalogModel, 0, len(models))
+	indexByCanonical := make(map[string]int, len(models))
+	for _, m := range models {
+		canon := canonicalModelID(m.ID)
+		if idx, exists := indexByCanonical[canon]; exists {
+			if isFreeCatalogModel(m) && !isFreeCatalogModel(out[idx]) {
+				m.ID = canon
+				out[idx] = m
+			}
+			continue
+		}
+		indexByCanonical[canon] = len(out)
+		m.ID = canon
+		out = append(out, m)
+	}
+	return out
+}
+
+func resolveUpstreamCatalogModel(stored credential, authID, requestedModel string) string {
+	if stored.ModelDiscoveryFailure != "" || !validModelSnapshot(stored.ModelSnapshot, authID, stored.Site) {
+		return requestedModel
+	}
+	canonReq := canonicalModelID(requestedModel)
+	var exact *CatalogModel
+	var firstFree *CatalogModel
+	var firstMatch *CatalogModel
+	for i := range stored.ModelSnapshot.Models {
+		m := &stored.ModelSnapshot.Models[i]
+		if m.ID == requestedModel {
+			exact = m
+		}
+		if canonicalModelID(m.ID) == canonReq {
+			if firstMatch == nil {
+				firstMatch = m
+			}
+			if firstFree == nil && isFreeCatalogModel(*m) {
+				firstFree = m
+			}
+		}
+	}
+	if exact != nil {
+		if isFreeCatalogModel(*exact) || requestedModel != canonReq {
+			return exact.ID
+		}
+		if firstFree != nil {
+			return firstFree.ID
+		}
+		return exact.ID
+	}
+	if firstFree != nil {
+		return firstFree.ID
+	}
+	if firstMatch != nil {
+		return firstMatch.ID
+	}
+	return requestedModel
+}
 func catalogID(id string) bool {
 	if id == "" {
 		return false

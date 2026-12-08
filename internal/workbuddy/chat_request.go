@@ -70,9 +70,13 @@ func (s *Service) prepareChat(req executorRequest) (preparedChat, error) {
 	if err != nil {
 		return preparedChat{}, err
 	}
-	model, matches := s.resolveChatModel(chosen, req.Model)
+	requestedModel, matches := s.resolveChatModel(chosen, req.Model)
 	if !matches {
 		return preparedChat{}, failure("unsupported_model", "model does not belong to the selected WorkBuddy site", 400)
+	}
+	model := requestedModel
+	if s.smartModelAggregationEnabled() {
+		model = resolveUpstreamCatalogModel(stored, req.AuthID, requestedModel)
 	}
 	native := messagesModel(chosen.id, model)
 	format := "openai"
@@ -174,7 +178,7 @@ func (s *Service) prepareChat(req executorRequest) (preparedChat, error) {
 	}
 	prepared := preparedChat{
 		request: hostRequest{Method: http.MethodPost, URL: chosen.endpoint + "/v2/chat/completions", Headers: headers, HostCallbackID: req.HostCallbackID},
-		model:   req.Model, toolNames: toolNames, body: body,
+		model:   model, toolNames: toolNames, body: body,
 		key:         chatStrategyKey{site: chosen.id, account: req.AuthID, model: req.Model, system: chatSystemKey(body)},
 		translation: translation,
 	}

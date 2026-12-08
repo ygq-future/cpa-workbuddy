@@ -41,10 +41,11 @@ type ConfigField struct {
 // DefaultPluginConfig returns the default WorkBuddy plugin configuration.
 func DefaultPluginConfig() PluginConfig {
 	return PluginConfig{
-		CNModelPrefix:      true,
-		IntlModelPrefix:    true,
-		AutoCheckinEnabled: true,
-		AutoCheckinTime:    DefaultAutoCheckinTime,
+		CNModelPrefix:         true,
+		IntlModelPrefix:       true,
+		SmartModelAggregation: true,
+		AutoCheckinEnabled:    true,
+		AutoCheckinTime:       DefaultAutoCheckinTime,
 	}
 }
 
@@ -62,6 +63,12 @@ func ConfigFields() []ConfigField {
 			Type:        "boolean",
 			Default:     true,
 			Description: "Prefix international WorkBuddy AI model IDs with wb-ai/",
+		},
+		{
+			Name:        "smart_model_aggregation",
+			Type:        "boolean",
+			Default:     true,
+			Description: "Aggregate regional/free model variants into clean IDs and prefer free variants when routing",
 		},
 		{
 			Name:        "auto_checkin_enabled",
@@ -267,6 +274,10 @@ func (s *Service) modelPrefixEnabled(siteID string) bool {
 	default:
 		return true
 	}
+}
+
+func (s *Service) smartModelAggregationEnabled() bool {
+	return s.Config().SmartModelAggregation
 }
 
 func parseClockHHMM(value string) (int, int, error) {

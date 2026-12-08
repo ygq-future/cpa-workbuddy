@@ -268,7 +268,7 @@ func (s *Service) execute(ctx context.Context, method string, raw []byte, call f
 			s.usage.record(UsageEvent{
 				AuthIndex:        req.AuthID,
 				Site:             siteID,
-				Model:            req.Model,
+				Model:            prepared.model,
 				Streaming:        false,
 				Status:           status,
 				DurationMs:       time.Since(startedAt).Milliseconds(),
@@ -309,7 +309,7 @@ func (s *Service) execute(ctx context.Context, method string, raw []byte, call f
 			s.usage.record(UsageEvent{
 				AuthIndex:        req.AuthID,
 				Site:             siteID,
-				Model:            req.Model,
+				Model:            prepared.model,
 				Streaming:        true,
 				Status:           status,
 				DurationMs:       time.Since(startedAt).Milliseconds(),

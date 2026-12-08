@@ -3328,6 +3328,18 @@
                   </label>
                 </div>
               </div>
+              <div class="field-row">
+                <div class="field-copy">
+                  <label class="field-title" for="cfgSmartAggregation">智能模型聚合与免费优先</label>
+                  <span class="field-hint">将地区与免费后缀模型聚合为干净模型 ID，调度时优先走免费版本并在统计中记录真实模型 ID</span>
+                </div>
+                <div class="field-control">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="cfgSmartAggregation" checked onchange="onConfigFormInput()">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
             </div>
 
             <div id="configPrefixWarning" class="inline-banner" hidden>
@@ -5002,6 +5014,7 @@
       return {
         cn_model_prefix: el("cfgCnPrefix").checked,
         intl_model_prefix: el("cfgIntlPrefix").checked,
+        smart_model_aggregation: el("cfgSmartAggregation").checked,
         auto_checkin_enabled: el("cfgAutoEnabled").checked,
         auto_checkin_time: el("cfgAnchorTime").value.trim()
       };
@@ -5016,6 +5029,7 @@
       const dirty = !savedConfigSnapshot ||
         cur.cn_model_prefix !== savedConfigSnapshot.cn_model_prefix ||
         cur.intl_model_prefix !== savedConfigSnapshot.intl_model_prefix ||
+        cur.smart_model_aggregation !== savedConfigSnapshot.smart_model_aggregation ||
         cur.auto_checkin_enabled !== savedConfigSnapshot.auto_checkin_enabled ||
         cur.auto_checkin_time !== savedConfigSnapshot.auto_checkin_time;
       el("btnResetConfig").disabled = !dirty;
@@ -5048,11 +5062,13 @@
       savedConfigSnapshot = {
         cn_model_prefix: !!cfg.cn_model_prefix,
         intl_model_prefix: !!cfg.intl_model_prefix,
+        smart_model_aggregation: !!cfg.smart_model_aggregation,
         auto_checkin_enabled: !!cfg.auto_checkin_enabled,
         auto_checkin_time: cfg.auto_checkin_time || "09:00"
       };
       el("cfgCnPrefix").checked = savedConfigSnapshot.cn_model_prefix;
       el("cfgIntlPrefix").checked = savedConfigSnapshot.intl_model_prefix;
+      el("cfgSmartAggregation").checked = savedConfigSnapshot.smart_model_aggregation;
       el("cfgAutoEnabled").checked = savedConfigSnapshot.auto_checkin_enabled;
       el("cfgAnchorTime").value = savedConfigSnapshot.auto_checkin_time;
       el("prefixWarningBanner").hidden = savedConfigSnapshot.cn_model_prefix || savedConfigSnapshot.intl_model_prefix;

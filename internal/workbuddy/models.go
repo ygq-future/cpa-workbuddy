@@ -199,7 +199,11 @@ func (s *Service) finishDiscovery(ctx context.Context, req authModelRequest, cal
 	if s.modelPrefixEnabled(chosen.id) {
 		prefix = chosen.modelPrefix
 	}
-	for _, model := range models {
+	exposedModels := models
+	if s.smartModelAggregationEnabled() {
+		exposedModels = aggregateCatalogModels(models)
+	}
+	for _, model := range exposedModels {
 		info := ModelInfo{
 			ID: prefix + model.ID, Object: "model", OwnedBy: provider, Type: provider,
 			DisplayName: model.Name, Name: model.ID, ContextLength: model.ContextLength,

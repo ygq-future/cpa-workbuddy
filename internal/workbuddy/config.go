@@ -23,10 +23,11 @@ const ConfigPathEnv = "CPA_WORKBUDDY_CONFIG_PATH"
 // PluginConfig holds plugin-level runtime settings configured under
 // plugins.configs.cpa-workbuddy or the embedded control panel.
 type PluginConfig struct {
-	CNModelPrefix      bool   `json:"cn_model_prefix" yaml:"cn_model_prefix"`
-	IntlModelPrefix    bool   `json:"intl_model_prefix" yaml:"intl_model_prefix"`
-	AutoCheckinEnabled bool   `json:"auto_checkin_enabled" yaml:"auto_checkin_enabled"`
-	AutoCheckinTime    string `json:"auto_checkin_time" yaml:"auto_checkin_time"`
+	CNModelPrefix         bool   `json:"cn_model_prefix" yaml:"cn_model_prefix"`
+	IntlModelPrefix       bool   `json:"intl_model_prefix" yaml:"intl_model_prefix"`
+	SmartModelAggregation bool   `json:"smart_model_aggregation" yaml:"smart_model_aggregation"`
+	AutoCheckinEnabled    bool   `json:"auto_checkin_enabled" yaml:"auto_checkin_enabled"`
+	AutoCheckinTime       string `json:"auto_checkin_time" yaml:"auto_checkin_time"`
 }
 
 // ConfigField describes a plugin configuration field exposed in plugin.register metadata.

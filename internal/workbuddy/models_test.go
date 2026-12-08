@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"cpa-workbuddy/internal/workbuddy"
 )
@@ -218,4 +219,178 @@ func TestModelDiscoveryCallbackFailureAndCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func lastDiscoveryDiagnostic(t *testing.T, logs [][]byte) map[string]any {
+	t.Helper()
+	if len(logs) == 0 {
+		t.Fatal("expected model discovery diagnostic log")
+	}
+	var entry struct {
+		Message string         `json:"message"`
+		Fields  map[string]any `json:"fields"`
+	}
+	if err := json.Unmarshal(logs[len(logs)-1], &entry); err != nil {
+		t.Fatal(err)
+	}
+	if entry.Message != "WorkBuddy model discovery" {
+		t.Fatalf("unexpected diagnostic log message %q", entry.Message)
+	}
+	return entry.Fields
+}
+
+func TestModelDiscoveryRenewsExpiredAndUnauthorizedTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		remaining time.Duration
+		rejectOld bool
+	}{
+		{name: "proactive-expired", remaining: -time.Minute, rejectOld: false},
+		{name: "proactive-within-lead", remaining: 2 * time.Minute, rejectOld: false},
+		{name: "reactive-401-recovery", remaining: time.Hour, rejectOld: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := workbuddy.New()
+			defer s.Close()
+			auth := refreshIdentity(t, "workbuddy", "", tc.remaining)
+			var logs [][]byte
+			var refreshes int
+			var configTokens []string
+			call := func(method string, raw []byte) ([]byte, error) {
+				switch method {
+				case "host.log":
+					logs = append(logs, append([]byte(nil), raw...))
+					return []byte(`{"ok":true,"result":{}}`), nil
+				case "host.http.do":
+					var req httpRequest
+					if err := json.Unmarshal(raw, &req); err != nil {
+						return nil, err
+					}
+					if strings.HasSuffix(req.URL, "/v2/plugin/auth/token/refresh") {
+						refreshes++
+						return success(map[string]any{"accessToken": "access-next", "refreshToken": "refresh-next", "expiresIn": 3600, "refreshExpiresIn": 7200})
+					}
+					if strings.HasSuffix(req.URL, "/v3/config") {
+						token := strings.Join(req.Headers["Authorization"], "")
+						configTokens = append(configTokens, token)
+						if tc.rejectOld && token == "Bearer access-start" {
+							return response(401, map[string]any{"error": "unauthorized"})
+						}
+						return success(json.RawMessage(`{"agents":[{"name":"cli","models":["common"]}],"models":[{"id":"common"}]}`))
+					}
+					return nil, errors.New("unexpected HTTP endpoint")
+				default:
+					return nil, errors.New("unexpected host callback: " + method)
+				}
+			}
+
+			gotAny, err := invoke(s, context.Background(), "model.for_auth", refreshWire(auth), call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := gotAny.(workbuddy.ModelResponse)
+			fields := lastDiscoveryDiagnostic(t, logs)
+			if refreshes != 1 {
+				t.Fatalf("refresh count = %d, want 1", refreshes)
+			}
+			if len(got.Models) != 1 || got.Models[0].ID != "wb/common" || fields["status"] != "success" {
+				t.Fatalf("model discovery did not recover with renewed token: %+v (%+v)", got, fields)
+			}
+			if got.AuthUpdate.ID != auth.ID || got.AuthUpdate.Metadata["access_token"] != "access-next" || got.AuthUpdate.Metadata["refresh_token"] != "refresh-next" {
+				t.Fatalf("AuthUpdate did not carry rotated tokens: %+v", got.AuthUpdate.Metadata)
+			}
+			if tc.rejectOld && len(configTokens) != 2 {
+				t.Fatalf("reactive 401 should call /v3/config twice (old then renewed), got %v", configTokens)
+			}
+			if !tc.rejectOld && (len(configTokens) != 1 || configTokens[0] != "Bearer access-next") {
+				t.Fatalf("proactive renewal should call /v3/config once with renewed token, got %v", configTokens)
+			}
+
+			// Re-running discovery with the updated AuthData must not refresh again.
+			againAny, err := invoke(s, context.Background(), "model.for_auth", refreshWire(got.AuthUpdate), call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again := againAny.(workbuddy.ModelResponse)
+			if refreshes != 1 || again.AuthUpdate.ID != "" || len(again.Models) != 1 || again.Models[0].ID != "wb/common" {
+				t.Fatalf("updated credential triggered redundant refresh or rewrite: refreshes=%d authUpdate=%q", refreshes, again.AuthUpdate.ID)
+			}
+		})
+	}
+}
+
+func TestModelDiscoveryHandlesRenewFailuresWithSnapshotAndRejection(t *testing.T) {
+	t.Run("temporary-renew-outage-falls-back-to-snapshot", func(t *testing.T) {
+		s := workbuddy.New()
+		defer s.Close()
+		valid := refreshIdentity(t, "workbuddy", "", time.Hour)
+		h := newRotationHost(t, valid)
+		// First populate a valid snapshot while token is valid.
+		initialAny, err := invoke(s, context.Background(), "model.for_auth", refreshWire(valid), h.call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		withSnap := initialAny.(workbuddy.ModelResponse).AuthUpdate
+		if withSnap.ID == "" {
+			t.Fatal("expected initial model_snapshot")
+		}
+		// Simulate an expired access token stored on disk with a valid snapshot.
+		withSnap.Metadata["expires_at"] = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
+		raw, err := json.Marshal(withSnap.Metadata)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expiredWithSnap := parseRefreshAuth(t, raw)
+		h.onRefresh = func(httpRequest) ([]byte, error) {
+			return response(502, map[string]any{"error": "upstream down"})
+		}
+
+		gotAny, err := invoke(s, context.Background(), "model.for_auth", refreshWire(expiredWithSnap), h.call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := gotAny.(workbuddy.ModelResponse)
+		fields := lastDiscoveryDiagnostic(t, h.logs)
+		if len(got.Models) != 1 || got.Models[0].ID != "wb/common" || fields["status"] != "snapshot" || fields["reason"] != "temporary_failure" {
+			t.Fatalf("temporary refresh failure dropped snapshot models: %+v (%+v)", got, fields)
+		}
+		if got.AuthUpdate.ID != "" {
+			t.Fatalf("temporary refresh failure should not mutate credential: %+v", got.AuthUpdate)
+		}
+	})
+
+	t.Run("permanent-renew-rejection-marks-auth-rejected", func(t *testing.T) {
+		s := workbuddy.New()
+		defer s.Close()
+		valid := refreshIdentity(t, "workbuddy", "", time.Hour)
+		h := newRotationHost(t, valid)
+		initialAny, err := invoke(s, context.Background(), "model.for_auth", refreshWire(valid), h.call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		withSnap := initialAny.(workbuddy.ModelResponse).AuthUpdate
+		h.onRefresh = func(httpRequest) ([]byte, error) {
+			return response(400, map[string]any{"error": "invalid_grant"})
+		}
+		// Force reactive 401 on /v3/config while token still appeared valid locally.
+		call := func(method string, raw []byte) ([]byte, error) {
+			if method == "host.http.do" {
+				var req httpRequest
+				if err := json.Unmarshal(raw, &req); err == nil && strings.HasSuffix(req.URL, "/v3/config") {
+					return response(401, map[string]any{"error": "unauthorized"})
+				}
+			}
+			return h.call(method, raw)
+		}
+
+		gotAny, err := invoke(s, context.Background(), "model.for_auth", refreshWire(withSnap), call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := gotAny.(workbuddy.ModelResponse)
+		fields := lastDiscoveryDiagnostic(t, h.logs)
+		if len(got.Models) != 0 || fields["status"] != "unavailable" || fields["reason"] != "auth_rejected" || got.AuthUpdate.ID == "" {
+			t.Fatalf("permanent refresh rejection did not mark auth_rejected: %+v (%+v)", got, fields)
+		}
+	})
 }

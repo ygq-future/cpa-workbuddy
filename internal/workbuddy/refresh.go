@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"strings"
 	"time"
 )
 
@@ -112,13 +113,51 @@ func refreshFailure(err error) error {
 	return failure("refresh_failed", "WorkBuddy token refresh failed", 502)
 }
 
+func canAttemptRenew(stored credential) bool {
+	if strings.TrimSpace(stored.RefreshToken) == "" {
+		return false
+	}
+	return stored.RefreshExpiresAt == nil || time.Now().Before(*stored.RefreshExpiresAt)
+}
+
 // renew shares a short-lived upstream result only within the supplied account
 // and login generation. The host Manager owns installation and persistence.
 func (s *Service) renew(ctx context.Context, auth AuthData, callbackID string, call func(string, []byte) ([]byte, error)) (AuthData, error) {
+	nextAuth, _, _, err := s.renewAccount(ctx, auth, callbackID, call, false)
+	return nextAuth, err
+}
+
+func (s *Service) renewWithDiscovery(ctx context.Context, auth AuthData, callbackID string, call func(string, []byte) ([]byte, error)) (ModelResponse, error) {
+	nextAuth, resp, discovered, err := s.renewAccount(ctx, auth, callbackID, call, true)
+	if err != nil {
+		return ModelResponse{}, err
+	}
+	if !discovered {
+		resp, err = s.discoverModelsWithoutRenew(ctx, authModelRequest{
+			AuthID:         nextAuth.ID,
+			AuthProvider:   nextAuth.Provider,
+			StorageJSON:    nextAuth.StorageJSON,
+			Metadata:       nextAuth.Metadata,
+			HostCallbackID: callbackID,
+		}, call)
+		if err != nil {
+			return ModelResponse{}, err
+		}
+		if resp.AuthUpdate.ID != "" {
+			nextAuth = resp.AuthUpdate
+		}
+	}
+	if resp.AuthUpdate.ID == "" {
+		resp.AuthUpdate = nextAuth
+	}
+	return resp, nil
+}
+
+func (s *Service) renewAccount(ctx context.Context, auth AuthData, callbackID string, call func(string, []byte) ([]byte, error), captureDiscovery bool) (AuthData, ModelResponse, bool, error) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return AuthData{}, failure("service_closed", "WorkBuddy service is closed", 503)
+		return AuthData{}, ModelResponse{}, false, failure("service_closed", "WorkBuddy service is closed", 503)
 	}
 	if s.refreshes == nil {
 		s.refreshes = make(map[string]*refreshAccount)
@@ -133,14 +172,14 @@ func (s *Service) renew(ctx context.Context, auth AuthData, callbackID string, c
 	case account.gate <- struct{}{}:
 		defer func() { <-account.gate }()
 	case <-ctx.Done():
-		return AuthData{}, failure("request_cancelled", "WorkBuddy token refresh was cancelled or expired", 408)
+		return AuthData{}, ModelResponse{}, false, failure("request_cancelled", "WorkBuddy token refresh was cancelled or expired", 408)
 	}
 	if ctx.Err() != nil {
-		return AuthData{}, failure("request_cancelled", "WorkBuddy token refresh was cancelled or expired", 408)
+		return AuthData{}, ModelResponse{}, false, failure("request_cancelled", "WorkBuddy token refresh was cancelled or expired", 408)
 	}
 	stored, _, _, err := credentialFromJSON(auth.StorageJSON)
 	if err != nil {
-		return AuthData{}, err
+		return AuthData{}, ModelResponse{}, false, err
 	}
 	for key, result := range account.results {
 		if time.Since(result.at) >= refreshResultLifetime {
@@ -150,31 +189,32 @@ func (s *Service) renew(ctx context.Context, auth AuthData, callbackID string, c
 	key := rotationKey{stored.RefreshToken, stored.Generation}
 	if cached := account.results[key]; cached != nil &&
 		(cached.sourceAccess == stored.AccessToken || (cached.next.AccessToken == stored.AccessToken && cached.next.RefreshToken == stored.RefreshToken)) {
-		return rotatedAuth(auth, cached.next)
+		nextAuth, err := rotatedAuth(auth, cached.next)
+		return nextAuth, ModelResponse{}, false, err
 	}
 	if stored.RefreshToken == "" {
-		return AuthData{}, failure("refresh_unavailable", "WorkBuddy credentials have no refresh token; sign in again", 401)
+		return AuthData{}, ModelResponse{}, false, failure("refresh_unavailable", "WorkBuddy credentials have no refresh token; sign in again", 401)
 	}
 	if stored.RefreshExpiresAt != nil && !time.Now().Before(*stored.RefreshExpiresAt) {
-		return AuthData{}, failure("refresh_expired", "WorkBuddy refresh token has expired; sign in again", 401)
+		return AuthData{}, ModelResponse{}, false, failure("refresh_expired", "WorkBuddy refresh token has expired; sign in again", 401)
 	}
 	chosen, err := credentialSite(stored)
 	if err != nil {
-		return AuthData{}, err
+		return AuthData{}, ModelResponse{}, false, err
 	}
 	headers, err := auth.RequestHeaders()
 	if err != nil {
-		return AuthData{}, err
+		return AuthData{}, ModelResponse{}, false, err
 	}
 	delete(headers, "Authorization")
 	headers["X-Refresh-Token"] = []string{stored.RefreshToken}
 	headers["X-Auth-Refresh-Source"] = []string{"plugin"}
 	var token tokenData
 	if err := request(ctx, chosen, callbackID, call, "POST", "/v2/plugin/auth/token/refresh", headers, []byte("{}"), &token); err != nil {
-		return AuthData{}, refreshFailure(err)
+		return AuthData{}, ModelResponse{}, false, refreshFailure(err)
 	}
 	if !token.valid() {
-		return AuthData{}, failure("invalid_refresh_response", "WorkBuddy returned invalid renewed credentials", 502)
+		return AuthData{}, ModelResponse{}, false, failure("invalid_refresh_response", "WorkBuddy returned invalid renewed credentials", 502)
 	}
 	token.resolveExpiry(time.Now())
 	next := stored
@@ -195,15 +235,33 @@ func (s *Service) renew(ctx context.Context, auth AuthData, callbackID string, c
 	}
 	nextAuth, err := rotatedAuth(auth, next)
 	if err != nil {
-		return AuthData{}, err
+		return AuthData{}, ModelResponse{}, false, err
 	}
-	nextAuth = s.captureModelSnapshot(ctx, nextAuth, callbackID, call)
+	var resp ModelResponse
+	var discErr error
+	if captureDiscovery {
+		resp, discErr = s.discoverModelsWithoutRenew(ctx, authModelRequest{
+			AuthID:         nextAuth.ID,
+			AuthProvider:   nextAuth.Provider,
+			StorageJSON:    nextAuth.StorageJSON,
+			Metadata:       nextAuth.Metadata,
+			HostCallbackID: callbackID,
+		}, call)
+		if resp.AuthUpdate.ID != "" {
+			nextAuth = resp.AuthUpdate
+		}
+	} else {
+		nextAuth = s.captureModelSnapshot(ctx, nextAuth, callbackID, call)
+	}
 	next, _, _, err = credentialFromJSON(nextAuth.StorageJSON)
 	if err != nil {
-		return AuthData{}, err
+		return AuthData{}, ModelResponse{}, false, err
 	}
 	account.results[key] = &tokenRotation{sourceAccess: stored.AccessToken, next: next, at: time.Now()}
-	return nextAuth, nil
+	if captureDiscovery && discErr != nil {
+		return nextAuth, resp, true, discErr
+	}
+	return nextAuth, resp, captureDiscovery, nil
 }
 
 func (s *Service) refresh(ctx context.Context, raw []byte, call func(string, []byte) ([]byte, error)) (RefreshResponse, error) {

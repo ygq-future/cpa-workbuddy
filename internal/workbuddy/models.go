@@ -69,6 +69,14 @@ func (s *Service) models(ctx context.Context, method string, raw []byte, call fu
 }
 
 func (s *Service) discoverModels(ctx context.Context, req authModelRequest, call func(string, []byte) ([]byte, error)) (ModelResponse, error) {
+	return s.discoverModelsWithMode(ctx, req, call, true)
+}
+
+func (s *Service) discoverModelsWithoutRenew(ctx context.Context, req authModelRequest, call func(string, []byte) ([]byte, error)) (ModelResponse, error) {
+	return s.discoverModelsWithMode(ctx, req, call, false)
+}
+
+func (s *Service) discoverModelsWithMode(ctx context.Context, req authModelRequest, call func(string, []byte) ([]byte, error), allowRenew bool) (ModelResponse, error) {
 	result := ModelResponse{Provider: provider, Models: []ModelInfo{}}
 	auth, err := checkedAuth(req.AuthID, req.AuthProvider, req.StorageJSON, req.Metadata)
 	if err != nil {
@@ -83,6 +91,13 @@ func (s *Service) discoverModels(ctx context.Context, req authModelRequest, call
 	if err != nil {
 		return result, err
 	}
+	renewAttempted := false
+	if allowRenew && shouldProactivelyRenew(stored) {
+		renewAttempted = true
+		if resp, handled, renewErr := s.tryRenewDiscovery(ctx, req, call, auth, chosen, stored, metadata, stored.ExpiresAt.IsZero() || !time.Now().Before(stored.ExpiresAt)); handled {
+			return resp, renewErr
+		}
+	}
 	headers, err := auth.RequestHeaders()
 	if err != nil {
 		return result, err
@@ -91,6 +106,13 @@ func (s *Service) discoverModels(ctx context.Context, req authModelRequest, call
 	err = request(ctx, chosen, req.HostCallbackID, call, "GET", "/v3/config", headers, nil, &config)
 	if ctx.Err() != nil {
 		return result, failure("model_discovery_cancelled", "model discovery was cancelled", 408)
+	}
+	if err != nil && allowRenew && !renewAttempted && canAttemptRenew(stored) {
+		if upstream, ok := errors.AsType[*upstreamError](err); ok && upstream.status == 401 {
+			if resp, handled, renewErr := s.tryRenewDiscovery(ctx, req, call, auth, chosen, stored, metadata, true); handled {
+				return resp, renewErr
+			}
+		}
 	}
 	var models []CatalogModel
 	if err == nil {
@@ -107,17 +129,72 @@ func (s *Service) discoverModels(ctx context.Context, req authModelRequest, call
 		if len(models) == 0 {
 			status = "empty"
 		}
-	} else {
-		reason = discoveryReason(err)
-		status = "unavailable"
-		if reason == "auth_rejected" || reason == "missing_cli_config" || reason == "invalid_model_config" {
-			changed = stored.ModelDiscoveryFailure != reason
-			stored.ModelDiscoveryFailure = reason
-		} else if reason == "temporary_failure" && stored.ModelDiscoveryFailure == "" && validModelSnapshot(stored.ModelSnapshot, req.AuthID, chosen.id) {
-			models = filterCatalogModels(chosen.id, stored.ModelSnapshot.Models)
-			status = "snapshot"
+		return s.finishDiscovery(ctx, req, call, chosen, stored, metadata, models, status, reason, changed)
+	}
+	return s.finishDiscoveryFailure(ctx, req, call, chosen, stored, metadata, discoveryReason(err))
+}
+
+func (s *Service) tryRenewDiscovery(ctx context.Context, req authModelRequest, call func(string, []byte) ([]byte, error), auth AuthData, chosen site, stored credential, metadata map[string]any, applyFailure bool) (ModelResponse, bool, error) {
+	resp, renewErr := s.renewWithDiscovery(ctx, auth, req.HostCallbackID, call)
+	if renewErr == nil {
+		return resp, true, nil
+	}
+	if ctx.Err() != nil {
+		return ModelResponse{Provider: provider, Models: []ModelInfo{}}, true, failure("model_discovery_cancelled", "model discovery was cancelled", 408)
+	}
+	if detail, ok := errors.AsType[*Error](renewErr); ok && detail.Code == "host_log_failed" {
+		return ModelResponse{Provider: provider, Models: []ModelInfo{}}, true, renewErr
+	}
+	if applyFailure {
+		if reason, handled := discoveryReasonFromRenewError(renewErr); handled {
+			failureResp, failureErr := s.finishDiscoveryFailure(ctx, req, call, chosen, stored, metadata, reason)
+			return failureResp, true, failureErr
 		}
 	}
+	return ModelResponse{}, false, nil
+}
+
+func shouldProactivelyRenew(stored credential) bool {
+	if stored.ExpiresAt.IsZero() || !canAttemptRenew(stored) {
+		return false
+	}
+	return !time.Now().Add(refreshLead).Before(stored.ExpiresAt)
+}
+
+func discoveryReasonFromRenewError(err error) (string, bool) {
+	detail, ok := errors.AsType[*Error](err)
+	if !ok {
+		return "", false
+	}
+	switch detail.Code {
+	case "invalid_grant", "refresh_rejected", "refresh_expired":
+		return "auth_rejected", true
+	case "refresh_timeout", "refresh_rate_limited", "host_http_failed", "host_unavailable":
+		return "temporary_failure", true
+	case "refresh_failed":
+		if detail.HTTPStatus >= 500 || detail.HTTPStatus == 429 || detail.HTTPStatus == 504 {
+			return "temporary_failure", true
+		}
+	}
+	return "", false
+}
+
+func (s *Service) finishDiscoveryFailure(ctx context.Context, req authModelRequest, call func(string, []byte) ([]byte, error), chosen site, stored credential, metadata map[string]any, reason string) (ModelResponse, error) {
+	var models []CatalogModel
+	status := "unavailable"
+	changed := false
+	if reason == "auth_rejected" || reason == "missing_cli_config" || reason == "invalid_model_config" {
+		changed = stored.ModelDiscoveryFailure != reason
+		stored.ModelDiscoveryFailure = reason
+	} else if reason == "temporary_failure" && stored.ModelDiscoveryFailure == "" && validModelSnapshot(stored.ModelSnapshot, req.AuthID, chosen.id) {
+		models = filterCatalogModels(chosen.id, stored.ModelSnapshot.Models)
+		status = "snapshot"
+	}
+	return s.finishDiscovery(ctx, req, call, chosen, stored, metadata, models, status, reason, changed)
+}
+
+func (s *Service) finishDiscovery(ctx context.Context, req authModelRequest, call func(string, []byte) ([]byte, error), chosen site, stored credential, metadata map[string]any, models []CatalogModel, status, reason string, changed bool) (ModelResponse, error) {
+	result := ModelResponse{Provider: provider, Models: []ModelInfo{}}
 	prefix := ""
 	if s.modelPrefixEnabled(chosen.id) {
 		prefix = chosen.modelPrefix
@@ -138,6 +215,7 @@ func (s *Service) discoverModels(ctx context.Context, req authModelRequest, call
 		result.Models = append(result.Models, info)
 	}
 	if changed {
+		var err error
 		result.AuthUpdate, err = authFromCredential(stored, metadata)
 		if err != nil {
 			return result, err
@@ -183,7 +261,7 @@ func (s *Service) captureModelSnapshot(ctx context.Context, auth AuthData, callb
 	if ctx.Err() != nil {
 		return auth
 	}
-	result, err := s.discoverModels(ctx, authModelRequest{
+	result, err := s.discoverModelsWithoutRenew(ctx, authModelRequest{
 		AuthID: auth.ID, AuthProvider: auth.Provider, StorageJSON: auth.StorageJSON,
 		Metadata: auth.Metadata, HostCallbackID: callbackID,
 	}, call)

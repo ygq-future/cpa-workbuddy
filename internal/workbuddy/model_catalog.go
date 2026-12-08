@@ -214,14 +214,10 @@ func ParseModelConfig(siteID string, rawData []byte, now time.Time) ([]CatalogMo
 }
 
 func shouldExcludeCatalogModel(siteID, id string) bool {
-	switch siteID {
-	case "workbuddy-ai":
-		return id == "default-model" || id == "max-model"
-	case "workbuddy":
-		return id == "auto"
-	default:
+	if siteID != "workbuddy-ai" && siteID != "workbuddy" {
 		return false
 	}
+	return id == "default-model" || id == "max-model" || id == "auto"
 }
 
 func filterCatalogModels(siteID string, models []CatalogModel) []CatalogModel {

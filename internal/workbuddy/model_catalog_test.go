@@ -239,8 +239,8 @@ func TestModelCatalogSiteExclusions(t *testing.T) {
 	for i, m := range cnModels {
 		cnIDs[i] = m.ID
 	}
-	if !reflect.DeepEqual(cnIDs, []string{"default-model", "max-model", "gpt-5"}) {
-		t.Fatalf("workbuddy models = %v, want auto excluded", cnIDs)
+	if !reflect.DeepEqual(cnIDs, []string{"gpt-5"}) {
+		t.Fatalf("workbuddy models = %v, want auto, default-model, and max-model excluded", cnIDs)
 	}
 
 	intlModels := parseCatalog(t, "workbuddy-ai", cfg)
@@ -248,8 +248,8 @@ func TestModelCatalogSiteExclusions(t *testing.T) {
 	for i, m := range intlModels {
 		intlIDs[i] = m.ID
 	}
-	if !reflect.DeepEqual(intlIDs, []string{"auto", "gpt-5"}) {
-		t.Fatalf("workbuddy-ai models = %v, want default-model and max-model excluded", intlIDs)
+	if !reflect.DeepEqual(intlIDs, []string{"gpt-5"}) {
+		t.Fatalf("workbuddy-ai models = %v, want auto, default-model, and max-model excluded", intlIDs)
 	}
 }
 

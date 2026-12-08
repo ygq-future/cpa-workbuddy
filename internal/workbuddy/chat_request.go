@@ -33,15 +33,16 @@ type executorRequest struct {
 }
 
 type preparedChat struct {
-	request     hostRequest
-	model       string
-	toolNames   map[string]string
-	messages    bool
-	body        map[string]json.RawMessage
-	key         chatStrategyKey
-	strategy    chatStrategy
-	tried       chatStrategy
-	translation *chatTranslation
+	request       hostRequest
+	model         string
+	upstreamModel string
+	toolNames     map[string]string
+	messages      bool
+	body          map[string]json.RawMessage
+	key           chatStrategyKey
+	strategy      chatStrategy
+	tried         chatStrategy
+	translation   *chatTranslation
 }
 
 const maxChatPayload = 32 << 20
@@ -99,6 +100,7 @@ func (s *Service) prepareChat(req executorRequest) (preparedChat, error) {
 	if native {
 		prepared, err := prepareMessages(req, stored, chosen, model, headers, body)
 		prepared.translation = translation
+		prepared.upstreamModel = model
 		return prepared, err
 	}
 	for _, field := range []string{"thinking", "generate", "image", "image_generation", "audio"} {
@@ -178,7 +180,7 @@ func (s *Service) prepareChat(req executorRequest) (preparedChat, error) {
 	}
 	prepared := preparedChat{
 		request: hostRequest{Method: http.MethodPost, URL: chosen.endpoint + "/v2/chat/completions", Headers: headers, HostCallbackID: req.HostCallbackID},
-		model:   model, toolNames: toolNames, body: body,
+		model:   req.Model, upstreamModel: model, toolNames: toolNames, body: body,
 		key:         chatStrategyKey{site: chosen.id, account: req.AuthID, model: req.Model, system: chatSystemKey(body)},
 		translation: translation,
 	}

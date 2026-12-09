@@ -2,7 +2,7 @@
 
 # CPA WorkBuddy (`cpa-workbuddy`)
 
-[![CI](https://github.com/ygq-future/cpa-workbuddy/actions/workflows/ci.yml/badge.svg)](https://github.com/ygq-future/cpa-workbuddy/actions/workflows/ci.yml)
+[![Downloads](https://img.shields.io/github/downloads/ygq-future/cpa-workbuddy/total)](https://github.com/ygq-future/cpa-workbuddy/releases)
 [![Release](https://img.shields.io/github/v/release/ygq-future/cpa-workbuddy)](https://github.com/ygq-future/cpa-workbuddy/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 

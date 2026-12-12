@@ -41,6 +41,8 @@ go run ./cmd/project --help
 
 插件由 CPA 加载，网络及凭证保存通过宿主契约。持久 provider 为 `workbuddy`，OAuth 入口为 `workbuddy` / `workbuddy-ai`；模型前缀默认为 `wb/` / `wb-ai/`（可通过 `cn_model_prefix` / `intl_model_prefix` 独立开关），AuthData.Prefix 留空。完整认证 ID 由站点、用户和企业作用域决定，可读文件名独立持久化；同身份重登从宿主记录复用名称。
 
+模型目录契约：插件保持 `ExecutorModelScope: "oauth"`，`model.static` 返回空列表，运行态模型完全来自各凭证的 `model.for_auth`，因此不会注册无凭证的静态客户端。CPA `v8.1.19` 起，宿主在登记模型时保留排除及宿主别名/前缀处理前的候选，`/v8/management/routing/model-definitions/:channel` 合并候选展示完整已发现模型；`oauth-excluded-models` 按插件暴露的完整 ID（开启前缀时含 `wb/` 或 `wb-ai/`）匹配，支持 `*` 通配符。v0 端点、`/v1/models` 与调度仍只包含排除后的模型。
+
 CPA Manager 负责凭证保存、安装、刷新及一次 401 恢复；插件同时实现 `QuotaProvider`（`quota.*`）、受 Management Key 保护的插件控制面接口与静态资源面板 `/panel`（未鉴权资源页仅承载静态前端，所有业务接口均经 `mgmt.Middleware()` 鉴权），并在内部维护受 `Service.Close()` 生命周期管理的自动签到/成长点亮调度器：在每个基准日的 ±3 小时窗口内打乱账号并按时段抽签，使用单计时器串行执行；跨午夜的窗口以基准所在日期为准。
 
 ## 测试与提交

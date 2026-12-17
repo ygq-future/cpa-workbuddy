@@ -665,15 +665,18 @@ func (c *chatResponseTranslation) claudeResult(payload []byte, streaming bool) (
 	return out.Bytes(), err
 }
 
-// Validate explicit effort against the selected account before the SDK maps a
-// level to a Messages token budget. That conversion must not erase the original
-// level and thereby bypass the account's advertised set.
+// Normalize explicit effort onto an advertised account level before the SDK maps
+// a level to a Messages token budget. The mapped level is written back so that
+// conversion cannot revive an unadvertised value.
 func prepareTranslatedControls(source string, payload []byte, body map[string]json.RawMessage, capabilities *CatalogModel) ([]byte, error) {
 	if err := validateTranslatedOutput(source, body); err != nil {
 		return nil, err
 	}
+	changed, err := rewriteSourceEffort(source, body, capabilities)
+	if err != nil {
+		return nil, err
+	}
 	controls := make(map[string]json.RawMessage)
-	changed := false
 	switch source {
 	case "openai", "openai-response":
 		for _, key := range []string{"reasoning", "reasoning_effort"} {

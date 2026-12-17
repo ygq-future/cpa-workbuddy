@@ -151,7 +151,16 @@ func TestMessagesRequestEffortAndNestedImageEligibility(t *testing.T) {
 	for _, extra := range []string{`,"output_config":{"effort":"max"}`, `,"thinking":{"type":"disabled"}`} {
 		executeMessagesRequest(t, s, messagesRequestInput(auth, []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}]`+extra+`}`)))
 	}
-	for _, extra := range []string{`,"output_config":{"effort":"low"}`, `,"output_config":{"effort":"none"}`, `,"reasoning_effort":"high"`} {
+	low := executeMessagesRequest(t, s, messagesRequestInput(auth, []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}],"output_config":{"effort":"low"}}`)))
+	if effort := string(messagesRequestBody(t, low)["output_config"]); effort != `{"effort":"high"}` {
+		t.Fatalf("mapped Messages effort=%s", effort)
+	}
+	adaptive := executeMessagesRequest(t, s, messagesRequestInput(auth, []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"adaptive"}}`)))
+	adaptiveBody := messagesRequestBody(t, adaptive)
+	if string(adaptiveBody["thinking"]) != `{"type":"adaptive"}` || string(adaptiveBody["output_config"]) != `{"effort":"high"}` {
+		t.Fatalf("adaptive effort=%s thinking=%s", adaptiveBody["output_config"], adaptiveBody["thinking"])
+	}
+	for _, extra := range []string{`,"output_config":{"effort":"none"}`, `,"reasoning_effort":"high"`} {
 		_, err := invoke(s, context.Background(), "executor.execute", messagesRequestInput(auth, []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}]`+extra+`}`)), func(string, []byte) ([]byte, error) {
 			t.Error("unsupported native effort reached HTTP")
 			return nil, errors.New("unexpected callback")

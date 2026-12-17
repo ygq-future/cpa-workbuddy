@@ -467,9 +467,25 @@ func TestProtocolTranslationValidatesOriginalEffortAgainstAccount(t *testing.T) 
 			s := workbuddy.New()
 			defer s.Close()
 			auth, _ := discoverChatCapabilities(t, "workbuddy", "translation-effort", chatCapabilityConfig)
-			_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": "wb/claude-opus-5.5", "Format": source, "SourceFormat": source, "Payload": []byte(payload)}, func(string, []byte) ([]byte, error) { t.Fatal("unsupported effort reached upstream"); return nil, nil })
-			if err == nil {
-				t.Fatal("effort-to-budget translation bypassed account effort set")
+			h := &responseStreamHost{chunks: responseChunks(translationUpstream("claude", "mapped"), 7), closed: make(chan struct{})}
+			var sent httpRequest
+			_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": "wb/claude-opus-5.5", "Format": source, "SourceFormat": source, "Payload": []byte(payload), "OriginalRequest": []byte(payload), "host_callback_id": "response-callback"}, func(method string, raw []byte) ([]byte, error) {
+				if method == "host.http.do_stream" {
+					if err := json.Unmarshal(raw, &sent); err != nil {
+						return nil, err
+					}
+				}
+				return h.call(method, raw)
+			})
+			if err != nil {
+				t.Fatalf("mapped effort did not reach upstream: %v", err)
+			}
+			body := messagesRequestBody(t, sent)
+			if !strings.Contains(string(body["thinking"]), `"budget_tokens":24576`) {
+				t.Fatalf("thinking = %s, want budget_tokens 24576", body["thinking"])
+			}
+			if strings.Contains(string(sent.Body), `"effort":"low"`) || strings.Contains(string(sent.Body), `"thinkingLevel":"low"`) {
+				t.Fatalf("unmapped low reached upstream: %s", sent.Body)
 			}
 		})
 	}

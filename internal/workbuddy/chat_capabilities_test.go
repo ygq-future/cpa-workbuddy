@@ -11,7 +11,7 @@ import (
 	"cpa-workbuddy/internal/workbuddy"
 )
 
-const chatCapabilityConfig = `{"agents":[{"name":"cli","models":["common","glm-5.3","glm-5.4","locked","deepseek-v4.1-flash","deepseek-v4.1-flash-sg","claude-opus-5.5"]}],"models":[{"id":"common","maxInputTokens":128000,"maxOutputTokens":8192,"supportsImages":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":true}},{"id":"glm-5.3","supportsImages":true},{"id":"glm-5.4","supportsImages":true},{"id":"locked","onlyReasoning":true,"reasoning":{"supportedEfforts":["high"],"canDisableThinking":false}},{"id":"deepseek-v4.1-flash","onlyReasoning":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":false}},{"id":"deepseek-v4.1-flash-sg","onlyReasoning":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":false}},{"id":"claude-opus-5.5","supportsImages":true,"reasoning":{"supportedEfforts":["high"]}}]}`
+const chatCapabilityConfig = `{"agents":[{"name":"cli","models":["common","glm-5.3","glm-5.3-flash","glm-5.4","locked","deepseek-v4.1-flash","deepseek-v4.1-flash-sg","claude-opus-5.5"]}],"models":[{"id":"common","maxInputTokens":128000,"maxOutputTokens":8192,"supportsImages":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":true}},{"id":"glm-5.3","supportsImages":true},{"id":"glm-5.3-flash","supportsImages":true,"onlyReasoning":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":false}},{"id":"glm-5.4","supportsImages":true},{"id":"locked","onlyReasoning":true,"reasoning":{"supportedEfforts":["high"],"canDisableThinking":false}},{"id":"deepseek-v4.1-flash","onlyReasoning":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":false}},{"id":"deepseek-v4.1-flash-sg","onlyReasoning":true,"reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":false}},{"id":"claude-opus-5.5","supportsImages":true,"reasoning":{"supportedEfforts":["high"]}}]}`
 
 func discoverChatCapabilities(t *testing.T, site, enterprise, config string) (workbuddy.AuthData, workbuddy.ModelResponse) {
 	t.Helper()
@@ -102,7 +102,7 @@ func TestChatCapabilityDefaultAndExplicitEffort(t *testing.T) {
 	for _, tc := range []struct{ extra, want string }{
 		{``, `"high"`}, {`,"max_tokens":64`, ``}, {`,"max_tokens":1024`, ``}, {`,"max_tokens":1025`, `"high"`}, {`,"max_tokens":0`, `"high"`},
 		{`,"max_completion_tokens":64`, ``}, {`,"max_tokens":64,"max_completion_tokens":32000`, ``}, {`,"max_tokens":null,"max_completion_tokens":64`, ``},
-		{`,"reasoning_effort":"none","max_tokens":64`, `"none"`}, {`,"reasoning_effort":"low"`, `"low"`}, {`,"reasoning":{"effort":"low","summary":"auto"}`, ``},
+		{`,"reasoning_effort":"none","max_tokens":64`, `"none"`}, {`,"reasoning_effort":"low"`, `"low"`}, {`,"reasoning_effort":"minimal"`, `"low"`}, {`,"reasoning_effort":"medium"`, `"high"`}, {`,"reasoning_effort":"max"`, `"high"`}, {`,"reasoning_effort":"auto"`, `"high"`}, {`,"reasoning":{"effort":"low","summary":"auto"}`, ``},
 		{`,"reasoning_effort":"low","reasoning":{"effort":"low"}`, `"low"`},
 		{`,"reasoning_effort":null`, `null`}, {`,"reasoning_effort":false`, `false`}, {`,"reasoning_effort":""`, `""`},
 		{`,"reasoning":null`, `"high"`}, {`,"reasoning":false`, `"high"`}, {`,"reasoning":{}`, `"high"`}, {`,"reasoning":{"effort":null}`, ``},
@@ -123,7 +123,7 @@ func TestChatCapabilityDefaultAndExplicitEffort(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ model, extra, code string }{
-		{"common", `,"reasoning_effort":"max"`, "unsupported_feature"}, {"locked", `,"reasoning_effort":"none"`, "unsupported_feature"},
+		{"locked", `,"reasoning_effort":"none"`, "unsupported_feature"}, {"common", `,"reasoning_effort":"ultra"`, "unsupported_feature"},
 		{"common", `,"reasoning_effort":true`, "invalid_request"}, {"common", `,"reasoning":true`, "invalid_request"},
 		{"common", `,"reasoning_effort":"low","reasoning":{"effort":"high"}`, "invalid_request"},
 	} {
@@ -134,6 +134,21 @@ func TestChatCapabilityDefaultAndExplicitEffort(t *testing.T) {
 		var detail *workbuddy.Error
 		if !errors.As(err, &detail) || detail.Code != tc.code {
 			t.Fatalf("effort %s/%s error=%v", tc.model, tc.extra, err)
+		}
+	}
+}
+
+func TestClaudeCodeMediumEffortReviewsWorkBuddyFlashModels(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	auth, _ := discoverChatCapabilities(t, "workbuddy", "", chatCapabilityConfig)
+	payload := []byte(`{"max_tokens":32000,"messages":[{"role":"user","content":"classify"}],"thinking":{"type":"adaptive"},"output_config":{"effort":"medium"}}`)
+	for _, model := range []string{"deepseek-v4.1-flash", "glm-5.3-flash"} {
+		req := requestProtocolInput(auth, "wb/"+model, payload)
+		req["Format"], req["SourceFormat"] = "claude", "claude"
+		body := requestProtocolBody(t, executeRequestProtocol(t, s, req))
+		if string(body["reasoning_effort"]) != `"high"` {
+			t.Fatalf("%s effort = %s, want \"high\"", model, body["reasoning_effort"])
 		}
 	}
 }

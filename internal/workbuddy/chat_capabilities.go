@@ -26,7 +26,9 @@ func applyChatEffort(body map[string]json.RawMessage, model *CatalogModel) error
 	}
 	var explicit string
 	named := false
-	readEffort := func(raw json.RawMessage) error {
+	topExplicit := false
+	nestedExplicit := false
+	readEffort := func(raw json.RawMessage, nested bool) error {
 		named = true
 		if !nonemptyChatValue(raw) {
 			return nil
@@ -36,10 +38,15 @@ func applyChatEffort(body map[string]json.RawMessage, model *CatalogModel) error
 			return invalid()
 		}
 		explicit = effort
+		if nested {
+			nestedExplicit = true
+		} else {
+			topExplicit = true
+		}
 		return nil
 	}
 	if raw, exists := body["reasoning_effort"]; exists {
-		if err := readEffort(raw); err != nil {
+		if err := readEffort(raw, false); err != nil {
 			return err
 		}
 	}
@@ -54,13 +61,21 @@ func applyChatEffort(body map[string]json.RawMessage, model *CatalogModel) error
 			}
 		}
 		if raw, exists := reasoning["effort"]; exists {
-			if err := readEffort(raw); err != nil {
+			if err := readEffort(raw, true); err != nil {
 				return err
 			}
 		}
 	}
-	if explicit != "" && (model == nil || !slices.Contains(model.Efforts, explicit)) {
-		return failure("unsupported_feature", "the selected account model does not advertise the requested reasoning effort", 400)
+	if explicit != "" {
+		mapped, ok := mapAccountEffort(explicit, model)
+		if !ok {
+			return failure("unsupported_feature", "the selected account model does not advertise the requested reasoning effort", 400)
+		}
+		if mapped != explicit {
+			if err := writeChatEffort(body, mapped, topExplicit, nestedExplicit); err != nil {
+				return err
+			}
+		}
 	}
 	if named {
 		return nil

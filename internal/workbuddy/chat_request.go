@@ -103,6 +103,9 @@ func (s *Service) prepareChat(req executorRequest) (preparedChat, error) {
 		prepared.upstreamModel = model
 		return prepared, err
 	}
+	if err := absorbChatThinking(body); err != nil {
+		return preparedChat{}, err
+	}
 	for _, field := range []string{"thinking", "generate", "image", "image_generation", "audio"} {
 		if nonemptyChatValue(body[field]) {
 			return preparedChat{}, failure("unsupported_feature", "Chat execution does not support image generation, audio, or thinking budgets", 400)

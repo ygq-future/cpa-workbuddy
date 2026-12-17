@@ -1,6 +1,10 @@
 package workbuddy
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestMapAccountEffortSnapsToAdvertisedLevels(t *testing.T) {
 	deepseek := &CatalogModel{Efforts: []string{"none", "low", "high", "max"}, DefaultEffort: "high"}
@@ -24,6 +28,8 @@ func TestMapAccountEffortSnapsToAdvertisedLevels(t *testing.T) {
 		{"locked none", locked, "none", "", false},
 		{"locked max", locked, "max", "high", true},
 		{"fallback highest", noDefault, "auto", "max", true},
+		{"positive never snaps to none", noDefault, "low", "max", true},
+		{"minimal never snaps to none", noDefault, "minimal", "max", true},
 		{"empty catalog", &CatalogModel{}, "high", "", false},
 	}
 	for _, tc := range cases {
@@ -36,8 +42,31 @@ func TestMapAccountEffortSnapsToAdvertisedLevels(t *testing.T) {
 	}
 }
 
-func TestBudgetToEffortBands(t *testing.T) {
-	if budgetToEffort(4095) != "low" || budgetToEffort(4096) != "high" || budgetToEffort(16383) != "high" || budgetToEffort(16384) != "max" {
-		t.Fatal("budget bands drifted")
+func TestNormalizeChatEffortWritesNestedAndRejectsConflicts(t *testing.T) {
+	model := &CatalogModel{Efforts: []string{"low", "high"}, DefaultEffort: "high"}
+	body := map[string]json.RawMessage{
+		"reasoning": json.RawMessage(`{"effort":"medium","summary":"auto"}`),
+	}
+	result, err := normalizeChatEffort(body, model)
+	if err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if !result.named || !result.changed {
+		t.Fatalf("result=%+v, want named and changed", result)
+	}
+	if body["reasoning_effort"] != nil || string(body["reasoning"]) != `{"effort":"high","summary":"auto"}` {
+		t.Fatalf("body=%v, want nested effort mapped and summary kept", body)
+	}
+	conflict := map[string]json.RawMessage{
+		"reasoning_effort": json.RawMessage(`"medium"`),
+		"reasoning":        json.RawMessage(`{"effort":"low"}`),
+	}
+	if _, err := normalizeChatEffort(conflict, model); err == nil || !strings.Contains(err.Error(), "Chat reasoning effort") {
+		t.Fatalf("conflict error=%v, want invalid_request on original values", err)
+	}
+	unchanged := map[string]json.RawMessage{"reasoning_effort": json.RawMessage(`"high"`)}
+	result, err = normalizeChatEffort(unchanged, model)
+	if err != nil || !result.named || result.changed {
+		t.Fatalf("unchanged result=%+v err=%v", result, err)
 	}
 }

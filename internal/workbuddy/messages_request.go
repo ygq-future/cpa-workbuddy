@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -57,76 +56,13 @@ func prepareMessages(req executorRequest, stored credential, chosen site, model 
 }
 
 func validateMessagesEffort(body map[string]json.RawMessage, model *CatalogModel) error {
-	invalid := func() error {
-		return failure("invalid_request", "invalid native Messages thinking or effort controls", 400)
-	}
 	for _, field := range []string{"reasoning_effort", "reasoning", "max_completion_tokens", "functions", "function_call"} {
 		if nonemptyChatValue(body[field]) {
 			return failure("unsupported_feature", "native Messages requires its own request fields", 400)
 		}
 	}
-	var config map[string]json.RawMessage
-	configChanged := false
-	hasEffort := false
-	if raw := body["output_config"]; nonemptyChatValue(raw) {
-		if json.Unmarshal(raw, &config) != nil || config == nil {
-			return invalid()
-		}
-		if raw, exists := config["effort"]; exists && nonemptyChatValue(raw) {
-			var effort string
-			if json.Unmarshal(raw, &effort) != nil {
-				return invalid()
-			}
-			if strings.EqualFold(strings.TrimSpace(effort), "none") || model == nil {
-				return failure("unsupported_feature", "the selected account model does not advertise this Messages effort", 400)
-			}
-			mapped, ok := mapAccountEffort(effort, model)
-			if !ok || strings.EqualFold(mapped, "none") || !slices.Contains(model.Efforts, mapped) {
-				return failure("unsupported_feature", "the selected account model does not advertise this Messages effort", 400)
-			}
-			if mapped != effort {
-				encoded, err := encodeEffort(mapped)
-				if err != nil {
-					return err
-				}
-				config["effort"] = encoded
-				configChanged = true
-			}
-			hasEffort = true
-		}
-	}
-	if raw := body["thinking"]; nonemptyChatValue(raw) {
-		var thinking map[string]json.RawMessage
-		var kind string
-		if json.Unmarshal(raw, &thinking) != nil || thinking == nil || json.Unmarshal(thinking["type"], &kind) != nil || kind == "" {
-			return invalid()
-		}
-		if model == nil || len(model.Efforts) == 0 || strings.EqualFold(kind, "disabled") && !slices.Contains(model.Efforts, "none") {
-			return failure("unsupported_feature", "the selected account model does not advertise this thinking control", 400)
-		}
-		if strings.EqualFold(strings.TrimSpace(kind), "adaptive") && !hasEffort {
-			mapped, ok := mapAccountEffort("auto", model)
-			if ok && !strings.EqualFold(mapped, "none") && slices.Contains(model.Efforts, mapped) {
-				if config == nil {
-					config = map[string]json.RawMessage{}
-				}
-				encoded, err := encodeEffort(mapped)
-				if err != nil {
-					return err
-				}
-				config["effort"] = encoded
-				configChanged = true
-			}
-		}
-	}
-	if configChanged {
-		rewritten, err := json.Marshal(config)
-		if err != nil {
-			return invalid()
-		}
-		body["output_config"] = rewritten
-	}
-	return nil
+	_, err := normalizeClaudeEffort(body, model, nativeClaudeEffort)
+	return err
 }
 
 func discardMessagesThinking(kind string, block map[string]json.RawMessage, all bool) bool {

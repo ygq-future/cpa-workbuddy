@@ -676,53 +676,6 @@ func prepareTranslatedControls(source string, payload []byte, body map[string]js
 	if err != nil {
 		return nil, err
 	}
-	controls := make(map[string]json.RawMessage)
-	switch source {
-	case "openai", "openai-response":
-		for _, key := range []string{"reasoning", "reasoning_effort"} {
-			if raw, exists := body[key]; exists {
-				controls[key] = raw
-			}
-		}
-		if source == "openai" {
-			var reasoning map[string]json.RawMessage
-			if json.Unmarshal(body["reasoning"], &reasoning) == nil {
-				if effort, exists := reasoning["effort"]; exists && nonemptyChatValue(effort) {
-					if _, present := body["reasoning_effort"]; !present {
-						body["reasoning_effort"] = effort
-						changed = true
-					}
-				}
-			}
-		}
-	case "claude":
-		var output map[string]json.RawMessage
-		if json.Unmarshal(body["output_config"], &output) == nil {
-			if effort, exists := output["effort"]; exists {
-				controls["reasoning_effort"] = effort
-			}
-		}
-	case "gemini":
-		var generation, thinking map[string]json.RawMessage
-		if json.Unmarshal(body["generationConfig"], &generation) == nil && json.Unmarshal(generation["thinkingConfig"], &thinking) == nil {
-			effort, exists := thinking["thinkingLevel"]
-			if !exists {
-				effort, exists = thinking["thinking_level"]
-			}
-			if exists {
-				var level string
-				if json.Unmarshal(effort, &level) == nil {
-					effort, _ = json.Marshal(strings.ToLower(level))
-				}
-				controls["reasoning_effort"] = effort
-			}
-		}
-	}
-	if len(controls) > 0 {
-		if err := applyChatEffort(controls, capabilities); err != nil {
-			return nil, err
-		}
-	}
 	if !changed {
 		return payload, nil
 	}

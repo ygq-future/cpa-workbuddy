@@ -20,64 +20,18 @@ func accountChatModel(stored credential, authID, modelID string) *CatalogModel {
 	return nil
 }
 
+// applyChatEffort normalizes explicit chat effort onto an advertised account
+// level and, when no explicit level was named, applies the account default.
+// The normalized profile is written back in place.
 func applyChatEffort(body map[string]json.RawMessage, model *CatalogModel) error {
 	invalid := func() error {
 		return failure("invalid_request", "Chat reasoning effort must name one supported account model level", 400)
 	}
-	var explicit string
-	named := false
-	topExplicit := false
-	nestedExplicit := false
-	readEffort := func(raw json.RawMessage, nested bool) error {
-		named = true
-		if !nonemptyChatValue(raw) {
-			return nil
-		}
-		var effort string
-		if json.Unmarshal(raw, &effort) != nil || explicit != "" && effort != explicit {
-			return invalid()
-		}
-		explicit = effort
-		if nested {
-			nestedExplicit = true
-		} else {
-			topExplicit = true
-		}
-		return nil
+	result, err := normalizeChatEffort(body, model)
+	if err != nil {
+		return err
 	}
-	if raw, exists := body["reasoning_effort"]; exists {
-		if err := readEffort(raw, false); err != nil {
-			return err
-		}
-	}
-	if raw := body["reasoning"]; nonemptyChatValue(raw) {
-		var reasoning map[string]json.RawMessage
-		if json.Unmarshal(raw, &reasoning) != nil || reasoning == nil {
-			return invalid()
-		}
-		for _, value := range reasoning {
-			if nonemptyChatValue(value) && (model == nil || len(model.Efforts) == 0) {
-				return failure("unsupported_feature", "the selected account model does not advertise reasoning controls", 400)
-			}
-		}
-		if raw, exists := reasoning["effort"]; exists {
-			if err := readEffort(raw, true); err != nil {
-				return err
-			}
-		}
-	}
-	if explicit != "" {
-		mapped, ok := mapAccountEffort(explicit, model)
-		if !ok {
-			return failure("unsupported_feature", "the selected account model does not advertise the requested reasoning effort", 400)
-		}
-		if mapped != explicit {
-			if err := writeChatEffort(body, mapped, topExplicit, nestedExplicit); err != nil {
-				return err
-			}
-		}
-	}
-	if named {
+	if result.named {
 		return nil
 	}
 	if model == nil || model.DefaultEffort == "" || !slices.Contains(model.Efforts, model.DefaultEffort) {

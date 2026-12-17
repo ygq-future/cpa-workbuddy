@@ -155,10 +155,29 @@ func TestMessagesRequestEffortAndNestedImageEligibility(t *testing.T) {
 	if effort := string(messagesRequestBody(t, low)["output_config"]); effort != `{"effort":"high"}` {
 		t.Fatalf("mapped Messages effort=%s", effort)
 	}
+	preserved := executeMessagesRequest(t, s, messagesRequestInput(auth, []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}],"output_config":{"effort":"low","format":"ignored"}}`)))
+	if effort := string(messagesRequestBody(t, preserved)["output_config"]); effort != `{"effort":"high","format":"ignored"}` {
+		t.Fatalf("mapped Messages output_config lost sibling fields: %s", effort)
+	}
 	adaptive := executeMessagesRequest(t, s, messagesRequestInput(auth, []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"adaptive"}}`)))
 	adaptiveBody := messagesRequestBody(t, adaptive)
 	if string(adaptiveBody["thinking"]) != `{"type":"adaptive"}` || string(adaptiveBody["output_config"]) != `{"effort":"high"}` {
 		t.Fatalf("adaptive effort=%s thinking=%s", adaptiveBody["output_config"], adaptiveBody["thinking"])
+	}
+	malformed := []string{`"output_config":{"effort":true}`, `"thinking":{"type":true}`}
+	for _, extra := range malformed {
+		_, err := invoke(s, context.Background(), "executor.execute", messagesRequestInput(auth, []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}],`+extra+`}`)), func(string, []byte) ([]byte, error) {
+			t.Error("malformed native thinking reached HTTP")
+			return nil, errors.New("unexpected callback")
+		})
+		if err == nil {
+			t.Fatalf("malformed native control %s was accepted", extra)
+		}
+	}
+	noDefault, _ := discoverChatCapabilities(t, "workbuddy", "no-default", `{"agents":[{"name":"cli","models":["claude-opus-5.5"]}],"models":[{"id":"claude-opus-5.5","reasoning":{"supportedEfforts":["low","max"]}}]}`)
+	fallback := executeMessagesRequest(t, s, messagesRequestInput(noDefault, []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"adaptive"}}`)))
+	if effort := string(messagesRequestBody(t, fallback)["output_config"]); effort != `{"effort":"max"}` {
+		t.Fatalf("adaptive fallback effort=%s, want highest non-none level", effort)
 	}
 	for _, extra := range []string{`,"output_config":{"effort":"none"}`, `,"reasoning_effort":"high"`} {
 		_, err := invoke(s, context.Background(), "executor.execute", messagesRequestInput(auth, []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}]`+extra+`}`)), func(string, []byte) ([]byte, error) {

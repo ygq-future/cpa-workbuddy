@@ -3,6 +3,7 @@ package workbuddy_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -456,7 +457,7 @@ func TestProtocolTranslationRetainsMessagesLengthTerminationAndLateUsage(t *test
 	}
 }
 
-func TestProtocolTranslationValidatesOriginalEffortAgainstAccount(t *testing.T) {
+func TestProtocolTranslationMapsEffortOntoAccountBeforeBudget(t *testing.T) {
 	inputs := map[string]string{
 		"openai":          `{"messages":[{"role":"user","content":"hello"}],"reasoning":{"effort":"low"}}`,
 		"openai-response": `{"input":"hello","reasoning":{"effort":"low"}}`,
@@ -488,6 +489,48 @@ func TestProtocolTranslationValidatesOriginalEffortAgainstAccount(t *testing.T) 
 				t.Fatalf("unmapped low reached upstream: %s", sent.Body)
 			}
 		})
+	}
+}
+
+func TestTranslatedOpenAIEffortConflictsRejectBeforeMapping(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	auth, _ := discoverChatCapabilities(t, "workbuddy", "translation-conflict", chatCapabilityConfig)
+	payload := []byte(`{"messages":[{"role":"user","content":"hello"}],"reasoning_effort":"medium","reasoning":{"effort":"high"}}`)
+	_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": "wb/claude-opus-5.5", "Format": "openai", "SourceFormat": "openai", "Payload": payload, "OriginalRequest": payload}, func(string, []byte) ([]byte, error) {
+		t.Fatal("conflicting translated effort reached upstream")
+		return nil, fmt.Errorf("unexpected callback")
+	})
+	var detail *workbuddy.Error
+	if !errors.As(err, &detail) || detail.Code != "invalid_request" {
+		t.Fatalf("translated conflict error=%v, want invalid_request", err)
+	}
+}
+
+func TestTranslatedOpenAIEffortMapsNestedAndKeepsSourceFields(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	auth, _ := discoverChatCapabilities(t, "workbuddy", "translation-nested", chatCapabilityConfig)
+	h := &responseStreamHost{chunks: responseChunks(translationUpstream("claude", "mapped"), 7), closed: make(chan struct{})}
+	var sent httpRequest
+	payload := []byte(`{"messages":[{"role":"user","content":"hello"}],"reasoning":{"effort":"medium","summary":"auto"}}`)
+	_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": "wb/claude-opus-5.5", "Format": "openai", "SourceFormat": "openai", "Payload": payload, "OriginalRequest": payload, "host_callback_id": "response-callback"}, func(method string, raw []byte) ([]byte, error) {
+		if method == "host.http.do_stream" {
+			if err := json.Unmarshal(raw, &sent); err != nil {
+				return nil, err
+			}
+		}
+		return h.call(method, raw)
+	})
+	if err != nil {
+		t.Fatalf("nested effort translation: %v", err)
+	}
+	body := messagesRequestBody(t, sent)
+	if !strings.Contains(string(body["thinking"]), `"budget_tokens":24576`) {
+		t.Fatalf("thinking=%s, want nested medium mapped to high budget", body["thinking"])
+	}
+	if strings.Contains(string(sent.Body), `"effort":"medium"`) {
+		t.Fatalf("unmapped medium reached upstream: %s", sent.Body)
 	}
 }
 

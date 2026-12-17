@@ -202,6 +202,7 @@ func TestChatRequestRejectsUnsupportedAndInvalidInputBeforeHTTP(t *testing.T) {
 		{"legacy-function-history", "wb/glm-5.3", `{"messages":[{"role":"function","content":"result"}]}`, "unsupported_feature"},
 		{"image-input", "wb/glm-5.3", `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/image"}}]}]}`, "unsupported_feature"},
 		{"reasoning-effort", "wb/glm-5.3", `{"messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high"}`, "unsupported_feature"},
+		{"thinking-budget", "wb/glm-5.3", `{"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":8192}}`, "unsupported_feature"},
 		{"image-generation", "wb/glm-5.3", `{"messages":[{"role":"user","content":"hi"}],"generate":true}`, "unsupported_feature"},
 		{"audio-output", "wb/glm-5.3", `{"messages":[{"role":"user","content":"hi"}],"modalities":["text","audio"]}`, "unsupported_feature"},
 	} {

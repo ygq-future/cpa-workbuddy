@@ -132,6 +132,9 @@ func encodeEffort(level string) (json.RawMessage, error) {
 type chatEffortNormalization struct {
 	changed bool
 	named   bool
+	// nested is the normalized reasoning.effort value when the request named
+	// one, so callers can promote it without decoding reasoning again.
+	nested json.RawMessage
 }
 
 // normalizeChatEffort maps explicit reasoning_effort / reasoning.effort values
@@ -208,6 +211,9 @@ func normalizeChatEffort(body map[string]json.RawMessage, model *CatalogModel) (
 	if err != nil {
 		return result, err
 	}
+	if nestedExplicit {
+		result.nested = encoded
+	}
 	if topExplicit && topValue != mapped {
 		body["reasoning_effort"] = encoded
 		result.changed = true
@@ -224,23 +230,13 @@ func normalizeChatEffort(body map[string]json.RawMessage, model *CatalogModel) (
 	return result, nil
 }
 
-type claudeEffortPolicy struct {
-	rejectMalformed bool
-	rejectNone      bool
-}
-
-var (
-	translatedClaudeEffort = claudeEffortPolicy{}
-	nativeClaudeEffort     = claudeEffortPolicy{rejectMalformed: true, rejectNone: true}
-)
-
-// normalizeClaudeEffort maps output_config.effort onto an advertised level and
-// fills the account default when adaptive thinking has no explicit effort.
-// Native Messages rejects malformed controls and effort "none"; translated
-// requests leave malformed controls for the SDK translator.
-func normalizeClaudeEffort(body map[string]json.RawMessage, model *CatalogModel, policy claudeEffortPolicy) (bool, error) {
+// normalizeClaudeEffort validates Claude thinking controls and maps
+// output_config.effort onto an advertised account level, filling the account
+// default when adaptive thinking has no explicit effort. The entry rules are
+// the same whether the request is executed natively or translated to Chat.
+func normalizeClaudeEffort(body map[string]json.RawMessage, model *CatalogModel) (bool, error) {
 	invalid := func() error {
-		return failure("invalid_request", "invalid native Messages thinking or effort controls", 400)
+		return failure("invalid_request", "invalid Messages thinking or effort controls", 400)
 	}
 	unsupported := func() error {
 		return failure("unsupported_feature", "the selected account model does not advertise this Messages effort", 400)
@@ -251,10 +247,7 @@ func normalizeClaudeEffort(body map[string]json.RawMessage, model *CatalogModel,
 	var config map[string]json.RawMessage
 	if raw := body["output_config"]; nonemptyChatValue(raw) {
 		if json.Unmarshal(raw, &config) != nil || config == nil {
-			if policy.rejectMalformed {
-				return false, invalid()
-			}
-			return false, nil
+			return false, invalid()
 		}
 	}
 	changed := false
@@ -263,17 +256,14 @@ func normalizeClaudeEffort(body map[string]json.RawMessage, model *CatalogModel,
 		if raw, exists := config["effort"]; exists && nonemptyChatValue(raw) {
 			var effort string
 			if json.Unmarshal(raw, &effort) != nil {
-				if policy.rejectMalformed {
-					return false, invalid()
-				}
-				return false, nil
+				return false, invalid()
 			}
 			hasEffort = true
-			if policy.rejectNone && (strings.EqualFold(strings.TrimSpace(effort), "none") || model == nil) {
+			if strings.EqualFold(strings.TrimSpace(effort), "none") || model == nil {
 				return false, unsupported()
 			}
 			mapped, ok := mapAccountEffort(effort, model)
-			if !ok || policy.rejectNone && strings.EqualFold(mapped, "none") {
+			if !ok || strings.EqualFold(mapped, "none") {
 				return false, unsupported()
 			}
 			if mapped != effort {
@@ -290,12 +280,12 @@ func normalizeClaudeEffort(body map[string]json.RawMessage, model *CatalogModel,
 		var thinking map[string]json.RawMessage
 		var kind string
 		if json.Unmarshal(raw, &thinking) != nil || thinking == nil || json.Unmarshal(thinking["type"], &kind) != nil || kind == "" {
-			if policy.rejectMalformed {
-				return false, invalid()
-			}
-		} else if policy.rejectMalformed && (model == nil || len(model.Efforts) == 0 || strings.EqualFold(kind, "disabled") && !slices.Contains(model.Efforts, "none")) {
+			return false, invalid()
+		}
+		if model == nil || len(model.Efforts) == 0 || strings.EqualFold(kind, "disabled") && !slices.Contains(model.Efforts, "none") {
 			return false, unsupportedThinking()
-		} else if strings.EqualFold(strings.TrimSpace(kind), "adaptive") && !hasEffort {
+		}
+		if strings.EqualFold(strings.TrimSpace(kind), "adaptive") && !hasEffort {
 			mapped, ok := mapAccountEffort("auto", model)
 			if ok && !strings.EqualFold(mapped, "none") {
 				if config == nil {
@@ -315,10 +305,7 @@ func normalizeClaudeEffort(body map[string]json.RawMessage, model *CatalogModel,
 	}
 	rewritten, err := json.Marshal(config)
 	if err != nil {
-		if policy.rejectMalformed {
-			return false, invalid()
-		}
-		return false, failure("invalid_request", "cannot encode the model reasoning effort", 400)
+		return false, invalid()
 	}
 	body["output_config"] = rewritten
 	return true, nil
@@ -330,15 +317,10 @@ func rewriteOpenAIEffort(body map[string]json.RawMessage, model *CatalogModel, p
 		return false, err
 	}
 	changed := result.changed
-	if promote {
-		var reasoning map[string]json.RawMessage
-		if json.Unmarshal(body["reasoning"], &reasoning) == nil {
-			if effort, exists := reasoning["effort"]; exists && nonemptyChatValue(effort) {
-				if _, present := body["reasoning_effort"]; !present {
-					body["reasoning_effort"] = effort
-					changed = true
-				}
-			}
+	if promote && result.nested != nil {
+		if _, present := body["reasoning_effort"]; !present {
+			body["reasoning_effort"] = result.nested
+			changed = true
 		}
 	}
 	return changed, nil
@@ -404,7 +386,7 @@ func rewriteSourceEffort(source string, body map[string]json.RawMessage, model *
 	case "openai-response":
 		return rewriteOpenAIEffort(body, model, false)
 	case "claude":
-		return normalizeClaudeEffort(body, model, translatedClaudeEffort)
+		return normalizeClaudeEffort(body, model)
 	case "gemini":
 		return rewriteGeminiEffort(body, model)
 	default:

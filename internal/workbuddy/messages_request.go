@@ -12,7 +12,7 @@ import (
 
 func prepareMessages(req executorRequest, stored credential, chosen site, model string, headers map[string][]string, body map[string]json.RawMessage) (preparedChat, error) {
 	capabilities := accountChatModel(stored, req.AuthID, model)
-	if err := validateMessagesEffort(body, capabilities); err != nil {
+	if err := applyMessagesEffort(body, capabilities); err != nil {
 		return preparedChat{}, err
 	}
 	messages, changed, err := readMessagesHistory(body["messages"], capabilities)
@@ -55,13 +55,15 @@ func prepareMessages(req executorRequest, stored credential, chosen site, model 
 	return preparedChat{request: hostRequest{Method: http.MethodPost, URL: chosen.endpoint + "/v1/messages", Headers: headers, Body: payload, HostCallbackID: req.HostCallbackID}, model: req.Model, messages: true}, nil
 }
 
-func validateMessagesEffort(body map[string]json.RawMessage, model *CatalogModel) error {
+// applyMessagesEffort rejects foreign request fields and normalizes Claude
+// thinking controls onto advertised account levels in place.
+func applyMessagesEffort(body map[string]json.RawMessage, model *CatalogModel) error {
 	for _, field := range []string{"reasoning_effort", "reasoning", "max_completion_tokens", "functions", "function_call"} {
 		if nonemptyChatValue(body[field]) {
 			return failure("unsupported_feature", "native Messages requires its own request fields", 400)
 		}
 	}
-	_, err := normalizeClaudeEffort(body, model, nativeClaudeEffort)
+	_, err := normalizeClaudeEffort(body, model)
 	return err
 }
 

@@ -492,6 +492,103 @@ func TestProtocolTranslationMapsEffortOntoAccountBeforeBudget(t *testing.T) {
 	}
 }
 
+const claudeEntryRuleConfig = `{"agents":[{"name":"cli","models":["claude-locked","chat-locked","common"]}],"models":[{"id":"claude-locked","onlyReasoning":true,"reasoning":{"supportedEfforts":["high"],"canDisableThinking":false}},{"id":"chat-locked","onlyReasoning":true,"reasoning":{"supportedEfforts":["low","high"],"canDisableThinking":false}},{"id":"common","reasoning":{"supportedEfforts":["low","high"],"defaultEffort":"high","canDisableThinking":true}}]}`
+
+func claudeEntryOutcome(t *testing.T, s *workbuddy.Service, auth workbuddy.AuthData, model, format string, payload []byte) string {
+	t.Helper()
+	reached := false
+	_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": model, "Format": format, "SourceFormat": "claude", "Payload": payload, "OriginalRequest": payload}, func(method string, _ []byte) ([]byte, error) {
+		if method == "host.http.do" || method == "host.http.do_stream" {
+			reached = true
+		}
+		return nil, fmt.Errorf("unexpected callback")
+	})
+	if reached {
+		return "reached-upstream"
+	}
+	if detail, ok := errors.AsType[*workbuddy.Error](err); ok {
+		return detail.Code
+	}
+	return "other-error"
+}
+
+func TestClaudeEntryRulesMatchNativeAndTranslatedPaths(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	auth, _ := discoverChatCapabilities(t, "workbuddy", "claude-entry-parity", claudeEntryRuleConfig)
+	for _, extra := range []string{
+		`,"output_config":{"effort":"none"}`,
+		`,"output_config":{"effort":123}`,
+		`,"output_config":"high"`,
+		`,"thinking":{"type":true}`,
+		`,"thinking":{"type":""}`,
+		`,"thinking":{"type":"disabled"}`,
+		`,"thinking":{"type":"enabled"}`,
+		`,"thinking":{"type":"adaptive"}`,
+		`,"thinking":{"type":"adaptive"},"output_config":{"effort":"medium"}`,
+	} {
+		payload := []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}]` + extra + `}`)
+		native := claudeEntryOutcome(t, s, auth, "wb/claude-locked", "claude", payload)
+		translated := claudeEntryOutcome(t, s, auth, "wb/chat-locked", "openai", payload)
+		if native != translated {
+			t.Fatalf("%s native=%s translated=%s, want identical entry rules", extra, native, translated)
+		}
+		if native != "invalid_request" && native != "unsupported_feature" && native != "reached-upstream" {
+			t.Fatalf("%s outcome=%s, want a classified entry result", extra, native)
+		}
+	}
+}
+
+func TestTranslatedClaudeControlsRejectUnadvertisedAndMalformed(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	auth, _ := discoverChatCapabilities(t, "workbuddy", "claude-entry-reject", chatCapabilityConfig)
+	for _, tc := range []struct{ name, model, extra, code string }{
+		{"effort none on model advertising none", "wb/common", `,"output_config":{"effort":"none"}`, "unsupported_feature"},
+		{"effort none on model without none", "wb/glm-5.3-flash", `,"output_config":{"effort":"none"}`, "unsupported_feature"},
+		{"effort none on OFF_TAKEN flash", "wb/deepseek-v4.1-flash", `,"output_config":{"effort":"none"}`, "unsupported_feature"},
+		{"malformed effort", "wb/common", `,"output_config":{"effort":123}`, "invalid_request"},
+		{"malformed output_config", "wb/common", `,"output_config":"high"`, "invalid_request"},
+		{"malformed thinking type", "wb/common", `,"thinking":{"type":true}`, "invalid_request"},
+		{"disabled on model without none", "wb/glm-5.3-flash", `,"thinking":{"type":"disabled"}`, "unsupported_feature"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}]` + tc.extra + `}`)
+			_, err := invoke(s, context.Background(), "executor.execute", map[string]any{"AuthID": auth.ID, "AuthProvider": auth.Provider, "StorageJSON": auth.StorageJSON, "Model": tc.model, "Format": "openai", "SourceFormat": "claude", "Payload": payload, "OriginalRequest": payload}, func(string, []byte) ([]byte, error) {
+				t.Error("rejected Claude control reached host HTTP")
+				return nil, errors.New("unexpected callback")
+			})
+			var detail *workbuddy.Error
+			if !errors.As(err, &detail) || detail.Code != tc.code {
+				t.Fatalf("error=%v, want code %s", err, tc.code)
+			}
+		})
+	}
+}
+
+func TestTranslatedClaudeControlsReachChatWithMappedEffort(t *testing.T) {
+	s := workbuddy.New()
+	defer s.Close()
+	auth, _ := discoverChatCapabilities(t, "workbuddy", "claude-entry-accept", chatCapabilityConfig)
+	for _, tc := range []struct{ name, model, extra, want string }{
+		{"disabled on model advertising none", "wb/common", `,"thinking":{"type":"disabled"}`, `"none"`},
+		{"disabled on OFF_TAKEN flash", "wb/deepseek-v4.1-flash", `,"thinking":{"type":"disabled"}`, `"none"`},
+		{"adaptive without effort", "wb/common", `,"thinking":{"type":"adaptive"}`, `"high"`},
+		{"unadvertised effort", "wb/common", `,"output_config":{"effort":"medium"}`, `"high"`},
+		{"unadvertised effort on flash", "wb/deepseek-v4.1-flash", `,"output_config":{"effort":"medium"}`, `"high"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := []byte(`{"max_tokens":64,"messages":[{"role":"user","content":"hi"}]` + tc.extra + `}`)
+			req := requestProtocolInput(auth, tc.model, payload)
+			req["SourceFormat"] = "claude"
+			body := requestProtocolBody(t, executeRequestProtocol(t, s, req))
+			if string(body["reasoning_effort"]) != tc.want {
+				t.Fatalf("reasoning_effort=%s, want %s", body["reasoning_effort"], tc.want)
+			}
+		})
+	}
+}
+
 func TestTranslatedOpenAIEffortConflictsRejectBeforeMapping(t *testing.T) {
 	s := workbuddy.New()
 	defer s.Close()

@@ -57,6 +57,13 @@ func TestNormalizeChatEffortWritesNestedAndRejectsConflicts(t *testing.T) {
 	if body["reasoning_effort"] != nil || string(body["reasoning"]) != `{"effort":"high","summary":"auto"}` {
 		t.Fatalf("body=%v, want nested effort mapped and summary kept", body)
 	}
+	if string(result.nested) != `"high"` {
+		t.Fatalf("nested=%s, want the normalized effort for promotion", result.nested)
+	}
+	promoted := map[string]json.RawMessage{"reasoning": json.RawMessage(`{"effort":"medium"}`)}
+	if changed, err := rewriteOpenAIEffort(promoted, model, true); err != nil || !changed || string(promoted["reasoning_effort"]) != `"high"` {
+		t.Fatalf("promote changed=%v err=%v body=%v, want mapped top-level effort", changed, err, promoted)
+	}
 	conflict := map[string]json.RawMessage{
 		"reasoning_effort": json.RawMessage(`"medium"`),
 		"reasoning":        json.RawMessage(`{"effort":"low"}`),

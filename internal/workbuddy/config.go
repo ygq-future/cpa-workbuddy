@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,20 +16,25 @@ import (
 )
 
 const (
-	DefaultAutoCheckinTime = "09:00"
-	AutoCheckinJitter      = 3 * 3600 // +/- 3 hours in seconds
+	DefaultAutoCheckinTime      = "09:00"
+	AutoCheckinJitter           = 3 * 3600 // +/- 3 hours in seconds
+	DefaultQuotaGuardTTLSeconds = 300
+	MinQuotaGuardTTLSeconds     = 10
+	MaxQuotaGuardTTLSeconds     = 86400
 )
 const ConfigPathEnv = "CPA_WORKBUDDY_CONFIG_PATH"
 
 // PluginConfig holds plugin-level runtime settings configured under
 // plugins.configs.cpa-workbuddy or the embedded control panel.
 type PluginConfig struct {
-	CNModelPrefix         bool   `json:"cn_model_prefix" yaml:"cn_model_prefix"`
-	IntlModelPrefix       bool   `json:"intl_model_prefix" yaml:"intl_model_prefix"`
-	SmartModelAggregation bool   `json:"smart_model_aggregation" yaml:"smart_model_aggregation"`
-	ExcludeAutoModels     bool   `json:"exclude_auto_models" yaml:"exclude_auto_models"`
-	AutoCheckinEnabled    bool   `json:"auto_checkin_enabled" yaml:"auto_checkin_enabled"`
-	AutoCheckinTime       string `json:"auto_checkin_time" yaml:"auto_checkin_time"`
+	CNModelPrefix         bool    `json:"cn_model_prefix" yaml:"cn_model_prefix"`
+	IntlModelPrefix       bool    `json:"intl_model_prefix" yaml:"intl_model_prefix"`
+	SmartModelAggregation bool    `json:"smart_model_aggregation" yaml:"smart_model_aggregation"`
+	ExcludeAutoModels     bool    `json:"exclude_auto_models" yaml:"exclude_auto_models"`
+	AutoCheckinEnabled    bool    `json:"auto_checkin_enabled" yaml:"auto_checkin_enabled"`
+	AutoCheckinTime       string  `json:"auto_checkin_time" yaml:"auto_checkin_time"`
+	MinCreditThreshold    float64 `json:"min_credit_threshold" yaml:"min_credit_threshold"`
+	QuotaGuardTTLSeconds  int     `json:"quota_guard_ttl_seconds" yaml:"quota_guard_ttl_seconds"`
 }
 
 // ConfigField describes a plugin configuration field exposed in plugin.register metadata.
@@ -49,6 +55,8 @@ func DefaultPluginConfig() PluginConfig {
 		ExcludeAutoModels:     true,
 		AutoCheckinEnabled:    true,
 		AutoCheckinTime:       DefaultAutoCheckinTime,
+		MinCreditThreshold:    0,
+		QuotaGuardTTLSeconds:  DefaultQuotaGuardTTLSeconds,
 	}
 }
 
@@ -91,6 +99,18 @@ func ConfigFields() []ConfigField {
 			Default:     DefaultAutoCheckinTime,
 			Description: "Daily anchor (HH:MM host local time); accounts run at staggered random times within +/-3h",
 		},
+		{
+			Name:        "min_credit_threshold",
+			Type:        "number",
+			Default:     0,
+			Description: "Per-account minimum remaining credits for credit-consuming models; below it the account is skipped (0 disables the guard)",
+		},
+		{
+			Name:        "quota_guard_ttl_seconds",
+			Type:        "number",
+			Default:     DefaultQuotaGuardTTLSeconds,
+			Description: "Cached quota snapshot freshness window in seconds before the guard refreshes it (10-86400)",
+		},
 	}
 }
 
@@ -117,6 +137,12 @@ func normalizeConfig(cfg PluginConfig) (PluginConfig, error) {
 		return PluginConfig{}, err
 	}
 	cfg.AutoCheckinTime = fmt.Sprintf("%02d:%02d", hour, minute)
+	if math.IsNaN(cfg.MinCreditThreshold) || math.IsInf(cfg.MinCreditThreshold, 0) || cfg.MinCreditThreshold < 0 {
+		return PluginConfig{}, failure("invalid_config", "min_credit_threshold must be a finite number greater than or equal to 0", 400)
+	}
+	if cfg.QuotaGuardTTLSeconds < MinQuotaGuardTTLSeconds || cfg.QuotaGuardTTLSeconds > MaxQuotaGuardTTLSeconds {
+		return PluginConfig{}, failure("invalid_config", fmt.Sprintf("quota_guard_ttl_seconds must be between %d and %d", MinQuotaGuardTTLSeconds, MaxQuotaGuardTTLSeconds), 400)
+	}
 	return cfg, nil
 }
 

@@ -108,21 +108,23 @@ type Service struct {
 	refreshes     map[string]*refreshAccount
 	compatibility chatCompatibility
 
-	cfgMu        sync.RWMutex
-	cfg          PluginConfig
-	configPath   string
-	hostCall     func(string, []byte) ([]byte, error)
-	acctLocks    map[string]*sync.Mutex
-	billingMu    sync.RWMutex
-	billingCache map[string]AccountBillingSnapshot
-	schedMu      sync.Mutex
-	schedStarted bool
-	schedWake    chan struct{}
-	schedState   SchedulerStatus
-	schedPath    string
-	usage        *usageTracker
-	cooldownMu   sync.Mutex
-	cooldowns    map[modelCooldownKey]ModelCooldown
+	cfgMu         sync.RWMutex
+	cfg           PluginConfig
+	configPath    string
+	hostCall      func(string, []byte) ([]byte, error)
+	acctLocks     map[string]*sync.Mutex
+	billingMu     sync.RWMutex
+	billingCache  map[string]AccountBillingSnapshot
+	schedMu       sync.Mutex
+	schedStarted  bool
+	schedWake     chan struct{}
+	schedState    SchedulerStatus
+	schedPath     string
+	usage         *usageTracker
+	cooldownMu    sync.Mutex
+	cooldowns     map[modelCooldownKey]ModelCooldown
+	guardMu       sync.Mutex
+	guardFailures map[string]time.Time
 }
 
 func New() *Service {
@@ -176,6 +178,9 @@ func (s *Service) Close() {
 		s.cooldownMu.Lock()
 		s.cooldowns = nil
 		s.cooldownMu.Unlock()
+		s.guardMu.Lock()
+		s.guardFailures = nil
+		s.guardMu.Unlock()
 	})
 }
 

@@ -3427,6 +3427,38 @@
               </div>
             </div>
           </div>
+
+          <div class="section-card">
+            <div class="section-card-header">
+              <span class="section-index-badge">03</span>
+              <div class="section-card-heading">
+                <h3 class="section-card-title">额度保护</h3>
+                <p class="section-card-desc">按账号比较剩余积分与阈值；低于阈值的账号会跳过需消耗积分的模型请求，交由其他可用账号继续处理，免费模型与阈值为 0 时不受限制。</p>
+              </div>
+            </div>
+
+            <div class="field-list">
+              <div class="field-row">
+                <div class="field-copy">
+                  <label class="field-title" for="cfgMinCreditThreshold">最低剩余积分阈值 (credits)</label>
+                  <span class="field-hint" id="creditGuardPreview">0 表示关闭额度保护</span>
+                </div>
+                <div class="field-control">
+                  <input type="number" id="cfgMinCreditThreshold" class="cp-input config-time-input" value="0" min="0" step="0.01" oninput="onConfigFormInput()">
+                </div>
+              </div>
+
+              <div class="field-row">
+                <div class="field-copy">
+                  <label class="field-title" for="cfgQuotaGuardTTL">额度缓存有效期 (秒)</label>
+                  <span class="field-hint">缓存期内复用快照且不按单次请求实时扣减，过期后在下一次付费模型请求前重新查询（10–86400）；高频消耗可适当缩短该值或留足阈值余量，查询失败默认放行并记录告警</span>
+                </div>
+                <div class="field-control">
+                  <input type="number" id="cfgQuotaGuardTTL" class="cp-input config-time-input" value="300" min="10" max="86400" step="1" oninput="onConfigFormInput()">
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
     </div>
@@ -5039,8 +5071,40 @@
         smart_model_aggregation: el("cfgSmartAggregation").checked,
         exclude_auto_models: el("cfgExcludeAutoModels").checked,
         auto_checkin_enabled: el("cfgAutoEnabled").checked,
-        auto_checkin_time: el("cfgAnchorTime").value.trim()
+        auto_checkin_time: el("cfgAnchorTime").value.trim(),
+        min_credit_threshold: Number(el("cfgMinCreditThreshold").value.trim()),
+        quota_guard_ttl_seconds: Number(el("cfgQuotaGuardTTL").value.trim())
       };
+    }
+
+    function validateGuardConfig(cur) {
+      const thresholdRaw = el("cfgMinCreditThreshold").value.trim();
+      const threshold = cur.min_credit_threshold;
+      const validThreshold = thresholdRaw !== "" && Number.isFinite(threshold) && threshold >= 0;
+      const ttlRaw = el("cfgQuotaGuardTTL").value.trim();
+      const ttl = cur.quota_guard_ttl_seconds;
+      const validTTL = ttlRaw !== "" && Number.isInteger(ttl) && ttl >= 10 && ttl <= 86400;
+      const thresholdInput = el("cfgMinCreditThreshold");
+      if (thresholdInput) {
+        if (validThreshold) thresholdInput.removeAttribute("aria-invalid");
+        else thresholdInput.setAttribute("aria-invalid", "true");
+      }
+      const ttlInput = el("cfgQuotaGuardTTL");
+      if (ttlInput) {
+        if (validTTL) ttlInput.removeAttribute("aria-invalid");
+        else ttlInput.setAttribute("aria-invalid", "true");
+      }
+      const preview = el("creditGuardPreview");
+      if (preview) {
+        if (!validThreshold) {
+          preview.textContent = "请输入大于等于 0 的数值";
+        } else if (threshold === 0) {
+          preview.textContent = "0 表示关闭额度保护";
+        } else {
+          preview.textContent = `低于 ${threshold} credits 的账号将跳过需消耗积分的模型请求`;
+        }
+      }
+      return { validThreshold, validTTL, valid: validThreshold && validTTL };
     }
 
     function onConfigFormInput() {
@@ -5049,15 +5113,18 @@
       const ruler = el("scheduleRuler");
       if (ruler) ruler.classList.toggle("is-paused", !cur.auto_checkin_enabled);
       const validTime = updateWindowPreview(cur.auto_checkin_time);
+      const guard = validateGuardConfig(cur);
       const dirty = !savedConfigSnapshot ||
         cur.cn_model_prefix !== savedConfigSnapshot.cn_model_prefix ||
         cur.intl_model_prefix !== savedConfigSnapshot.intl_model_prefix ||
         cur.smart_model_aggregation !== savedConfigSnapshot.smart_model_aggregation ||
         cur.exclude_auto_models !== savedConfigSnapshot.exclude_auto_models ||
         cur.auto_checkin_enabled !== savedConfigSnapshot.auto_checkin_enabled ||
-        cur.auto_checkin_time !== savedConfigSnapshot.auto_checkin_time;
+        cur.auto_checkin_time !== savedConfigSnapshot.auto_checkin_time ||
+        cur.min_credit_threshold !== savedConfigSnapshot.min_credit_threshold ||
+        cur.quota_guard_ttl_seconds !== savedConfigSnapshot.quota_guard_ttl_seconds;
       el("btnResetConfig").disabled = !dirty;
-      el("btnSaveConfig").disabled = !dirty || !validTime;
+      el("btnSaveConfig").disabled = !dirty || !validTime || !guard.valid;
 
       const dot = el("configTabDirtyDot");
       if (dot) {
@@ -5070,6 +5137,9 @@
       if (statusEl) {
         if (!validTime) {
           statusEl.textContent = "时间格式无效";
+          statusEl.className = "floating-bar-status is-error";
+        } else if (!guard.valid) {
+          statusEl.textContent = "额度保护配置无效";
           statusEl.className = "floating-bar-status is-error";
         } else if (dirty) {
           statusEl.textContent = "有未保存更改";
@@ -5089,7 +5159,9 @@
         smart_model_aggregation: !!cfg.smart_model_aggregation,
         exclude_auto_models: cfg.exclude_auto_models !== false,
         auto_checkin_enabled: !!cfg.auto_checkin_enabled,
-        auto_checkin_time: cfg.auto_checkin_time || "09:00"
+        auto_checkin_time: cfg.auto_checkin_time || "09:00",
+        min_credit_threshold: Number.isFinite(Number(cfg.min_credit_threshold)) ? Number(cfg.min_credit_threshold) : 0,
+        quota_guard_ttl_seconds: Number.isFinite(Number(cfg.quota_guard_ttl_seconds)) && Number(cfg.quota_guard_ttl_seconds) > 0 ? Number(cfg.quota_guard_ttl_seconds) : 300
       };
       el("cfgCnPrefix").checked = savedConfigSnapshot.cn_model_prefix;
       el("cfgIntlPrefix").checked = savedConfigSnapshot.intl_model_prefix;
@@ -5097,6 +5169,8 @@
       el("cfgExcludeAutoModels").checked = savedConfigSnapshot.exclude_auto_models;
       el("cfgAutoEnabled").checked = savedConfigSnapshot.auto_checkin_enabled;
       el("cfgAnchorTime").value = savedConfigSnapshot.auto_checkin_time;
+      el("cfgMinCreditThreshold").value = savedConfigSnapshot.min_credit_threshold;
+      el("cfgQuotaGuardTTL").value = savedConfigSnapshot.quota_guard_ttl_seconds;
       el("prefixWarningBanner").hidden = savedConfigSnapshot.cn_model_prefix || savedConfigSnapshot.intl_model_prefix;
       onConfigFormInput();
 

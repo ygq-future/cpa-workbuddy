@@ -43,6 +43,7 @@ type preparedChat struct {
 	strategy      chatStrategy
 	tried         chatStrategy
 	translation   *chatTranslation
+	catalog       *CatalogModel
 }
 
 const maxChatPayload = 32 << 20
@@ -101,6 +102,7 @@ func (s *Service) prepareChat(req executorRequest) (preparedChat, error) {
 		prepared, err := prepareMessages(req, stored, chosen, model, headers, body)
 		prepared.translation = translation
 		prepared.upstreamModel = model
+		prepared.catalog = capabilities
 		return prepared, err
 	}
 	if nonemptyChatValue(body["thinking"]) {
@@ -186,6 +188,7 @@ func (s *Service) prepareChat(req executorRequest) (preparedChat, error) {
 		model:   req.Model, upstreamModel: model, toolNames: toolNames, body: body,
 		key:         chatStrategyKey{site: chosen.id, account: req.AuthID, model: req.Model, system: chatSystemKey(body)},
 		translation: translation,
+		catalog:     capabilities,
 	}
 	if err := prepared.applyStrategy(s.compatibility.strategy(prepared.key)); err != nil {
 		return preparedChat{}, err

@@ -140,6 +140,10 @@ func (s *Service) execute(ctx context.Context, method string, raw []byte, call f
 	if err != nil {
 		return nil, err
 	}
+	if err := s.enforceCreditGuard(ctx, req, call, prepared); err != nil {
+		finish()
+		return nil, err
+	}
 	signatureCorrected := false
 	const maxChatAttempts = 4
 	for range maxChatAttempts {

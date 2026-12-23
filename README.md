@@ -30,6 +30,7 @@
 - **四种客户端协议**：支持 OpenAI Chat Completions、OpenAI Responses、Claude Messages 和 Gemini，提供流式与非流式响应。
 - **工具、图片与推理**：支持工具调用闭环、图片输入和 reasoning / effort；具体能力取决于所选模型和账号权限。
 - **凭证自动刷新与配额查看**：接入 CPA 的保存、刷新、请求恢复与 `QuotaProvider` 配额接口，支持个人套餐、活动奖励包与企业额度查询。
+- **按账号额度保护**：可配置最低剩余积分阈值；低于阈值的账号自动跳过需消耗积分的模型请求，由其他额度充足账号接手，免费模型不受影响。
 - **每日签到与自动调度**：支持国内账号每日签到（+100 积分）与国际账号每日签到（Free 25 / Pro 50 / Pro+ 100 / Ultra 200 积分，即时到账）。自动执行在每日基准时间 ±3 小时内按账号随机错峰。
 - **独立控制面板**：内嵌 `/v0/resource/plugins/cpa-workbuddy/panel` 控制面板，提供凭证状态、剩余积分明细、手动/批量签到与模型前缀开关配置。
 - **账号导入导出**：控制面板勾选账号导出为 JSON，导入先展示脱敏预览再写入；同站点、同 UID 与企业作用域的记录按后出现者覆盖。
@@ -76,11 +77,14 @@ plugins:
       intl_model_prefix: true
       auto_checkin_enabled: true
       auto_checkin_time: "09:00"
+      min_credit_threshold: 0
+      quota_guard_ttl_seconds: 300
 ```
 
 - `cn_model_prefix` / `intl_model_prefix`：分别控制国内 `wb/` 与国际 `wb-ai/` 模型返回前缀（默认均为 `true`）。关闭某站点前缀后，模型列表直接返回原始模型 ID，且请求路由仍向后兼容带该站点前缀的模型名。若两侧同时关闭，同名模型会在国内与国际账号间共同调度。
+- `min_credit_threshold` / `quota_guard_ttl_seconds`：额度保护阈值与额度缓存有效期。阈值默认为 `0`（关闭）；设为正数后，每个账号按自身剩余积分判断，低于阈值时该账号跳过需消耗积分的模型请求（返回模型级 `429` 与 `credit_below_threshold` 错误，提示额度低于阈值），由 CPA 调度到其他额度充足的账号，免费模型、同账号免费变体以及未设额度上限的企业账号不受影响。额度缓存有效期范围 `10`–`86400` 秒（默认 `300`）；缓存期内复用快照余额且不按单次请求实时扣减，过期后在下一次付费模型请求前重新查询该账号额度（高频付费消耗场景建议适当留足阈值余量或缩短缓存有效期），查询失败默认放行并记录告警。
 - `auto_checkin_enabled` / `auto_checkin_time`：是否开启每日自动签到，以及每日基准时间（CPA 主机本地时间，24 小时制 `HH:MM`）。例如 `09:00` 对应 `06:00–12:00`；启用账号每天打乱顺序，在各自时段内独立抽取执行时间，串行执行，无需额外配置。窗口内每 5 分钟检查启用账号；新加入的账号使用剩余时段，不重抽已有账号的时间。过期不补跑。自动提交前复核账号是否仍启用；若已发送但结果不明确，同一轮或同一个 WorkBuddy 日（UTC+8）内不自动换凭证重试。重启后可能重新查询状态，但服务端已确认完成的签到不会再次提交；手动签到照常执行。
-- **控制面板入口**：重启 CPA 后可通过管理页面插件菜单 **WorkBuddy** 或直接访问 `http://<CPA地址>/v0/resource/plugins/cpa-workbuddy/panel`。面板自动同步 CPA 主题并读取当前登录态的 Management Key（独立访问未登录时可在弹窗手动输入），支持查看凭证与剩余积分、执行手动/批量签到以及在线修改配置。
+- **控制面板入口**：重启 CPA 后可通过管理页面插件菜单 **WorkBuddy** 或直接访问 `http://<CPA地址>/v0/resource/plugins/cpa-workbuddy/panel`。面板自动同步 CPA 主题并读取当前登录态的 Management Key（独立访问未登录时可在弹窗手动输入），支持查看凭证与剩余积分、执行手动/批量签到以及在线修改配置（含额度保护阈值与缓存有效期）。
 - **本地持久化**：面板保存的配置写入 `data/cpa-workbuddy/config.json`，重启后优先于 CPA 下发的 YAML；用量统计写入 `data/cpa-workbuddy/usage.json`，保留最近 7 天及最多 500 条请求记录。路径相对 CPA 工作目录，可用 `CPA_WORKBUDDY_CONFIG_PATH` 与 `CPA_WORKBUDDY_USAGE_PATH` 覆盖；删除对应文件即可恢复宿主配置或清空用量。
 
 重启 CPA，在管理页面的插件列表确认 `cpa-workbuddy` 已加载并启用。

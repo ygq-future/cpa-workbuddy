@@ -249,8 +249,15 @@ func (s *Service) accountLock(key string) *sync.Mutex {
 	return m
 }
 
-func (s *Service) cacheQuota(authIndex string, snap QuotaSnapshot) {
-	if authIndex == "" {
+func accountBillingKey(authID, authIndex string) string {
+	if trimmed := strings.TrimSpace(authID); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(authIndex)
+}
+
+func (s *Service) cacheQuota(key string, snap QuotaSnapshot) {
+	if key == "" {
 		return
 	}
 	s.billingMu.Lock()
@@ -258,14 +265,14 @@ func (s *Service) cacheQuota(authIndex string, snap QuotaSnapshot) {
 	if s.billingCache == nil {
 		s.billingCache = make(map[string]AccountBillingSnapshot)
 	}
-	cur := s.billingCache[authIndex]
+	cur := s.billingCache[key]
 	snapCopy := snap
 	cur.Quota = &snapCopy
-	s.billingCache[authIndex] = cur
+	s.billingCache[key] = cur
 }
 
-func (s *Service) cacheDailyStatus(authIndex string, res DailyActionResult) {
-	if authIndex == "" {
+func (s *Service) cacheDailyStatus(key string, res DailyActionResult) {
+	if key == "" {
 		return
 	}
 	s.billingMu.Lock()
@@ -273,19 +280,19 @@ func (s *Service) cacheDailyStatus(authIndex string, res DailyActionResult) {
 	if s.billingCache == nil {
 		s.billingCache = make(map[string]AccountBillingSnapshot)
 	}
-	cur := s.billingCache[authIndex]
+	cur := s.billingCache[key]
 	resCopy := res
 	cur.DailyStatus = &resCopy
-	s.billingCache[authIndex] = cur
+	s.billingCache[key] = cur
 }
 
-func (s *Service) cachedBilling(authIndex string) AccountBillingSnapshot {
+func (s *Service) cachedBilling(key string) AccountBillingSnapshot {
 	s.billingMu.RLock()
 	defer s.billingMu.RUnlock()
 	if s.billingCache == nil {
 		return AccountBillingSnapshot{}
 	}
-	cur := s.billingCache[authIndex]
+	cur := s.billingCache[key]
 	var out AccountBillingSnapshot
 	if cur.Quota != nil {
 		q := *cur.Quota
@@ -332,7 +339,7 @@ func (s *Service) FetchAccountQuota(ctx context.Context, callbackID string, call
 	if err != nil {
 		return QuotaSnapshot{}, err
 	}
-	s.cacheQuota(nextRec.AuthIndex, snap)
+	s.cacheQuota(accountBillingKey(nextRec.Auth.ID, nextRec.AuthIndex), snap)
 	return snap, nil
 }
 
@@ -763,7 +770,7 @@ func clampFraction(v float64) float64 {
 func (s *Service) ProbeAccountDailyStatus(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), rec hostAuthRecord) (DailyActionResult, hostAuthRecord, error) {
 	res, nextRec, err := s.probeCheckin(ctx, callbackID, call, rec)
 	if err == nil {
-		s.cacheDailyStatus(nextRec.AuthIndex, res)
+		s.cacheDailyStatus(accountBillingKey(nextRec.Auth.ID, nextRec.AuthIndex), res)
 	}
 	return res, nextRec, err
 }
@@ -783,10 +790,10 @@ func (s *Service) runAccountCheckinRecord(ctx context.Context, callbackID string
 	defer mu.Unlock()
 
 	res, nextRec := s.executeCheckin(ctx, callbackID, call, rec)
-	s.cacheDailyStatus(nextRec.AuthIndex, res)
+	s.cacheDailyStatus(accountBillingKey(nextRec.Auth.ID, nextRec.AuthIndex), res)
 	if res.Outcome == "claimed" || res.Outcome == "done" {
 		if snap, _, qErr := s.fetchQuotaWithRefresh(ctx, callbackID, call, nextRec); qErr == nil {
-			s.cacheQuota(nextRec.AuthIndex, snap)
+			s.cacheQuota(accountBillingKey(nextRec.Auth.ID, nextRec.AuthIndex), snap)
 		}
 	}
 	return res

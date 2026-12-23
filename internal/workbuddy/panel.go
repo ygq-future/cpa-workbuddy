@@ -337,7 +337,7 @@ func (s *Service) buildDashboard(ctx context.Context, callbackID string, call fu
 				mu.Lock()
 				snap, nextRec, qErr := s.fetchQuotaWithRefresh(ctx, callbackID, call, rec)
 				if qErr == nil {
-					s.cacheQuota(nextRec.AuthIndex, snap)
+					s.cacheQuota(accountBillingKey(nextRec.Auth.ID, nextRec.AuthIndex), snap)
 					item.Quota = &snap
 					rec = nextRec
 				} else {
@@ -348,7 +348,7 @@ func (s *Service) buildDashboard(ctx context.Context, callbackID string, call fu
 				}
 				mu.Unlock()
 			} else {
-				cached := s.cachedBilling(e.AuthIndex)
+				cached := s.cachedBilling(accountBillingKey(e.ID, e.AuthIndex))
 				item.Quota = cached.Quota
 				item.DailyStatus = cached.DailyStatus
 			}

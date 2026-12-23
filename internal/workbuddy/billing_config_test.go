@@ -115,10 +115,12 @@ func TestStandaloneJSONConfigPersistence(t *testing.T) {
 	defer s1.Close()
 
 	want := workbuddy.PluginConfig{
-		CNModelPrefix:      false,
-		IntlModelPrefix:    true,
-		AutoCheckinEnabled: false,
-		AutoCheckinTime:    "07:45",
+		CNModelPrefix:        false,
+		IntlModelPrefix:      true,
+		AutoCheckinEnabled:   false,
+		AutoCheckinTime:      "07:45",
+		MinCreditThreshold:   5,
+		QuotaGuardTTLSeconds: 120,
 	}
 	if err := s1.UpdateConfig(want); err != nil {
 		t.Fatalf("UpdateConfig failed: %v", err)

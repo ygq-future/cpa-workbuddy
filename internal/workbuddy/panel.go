@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,7 @@ type DashboardResponse struct {
 	Fields                []ConfigField      `json:"fields"`
 	Scheduler             SchedulerStatus    `json:"scheduler"`
 	PrefixConflictWarning bool               `json:"prefix_conflict_warning"`
+	FreeBlockedModels     []BlockedModel     `json:"free_blocked_models,omitempty"`
 	Accounts              []DashboardAccount `json:"accounts"`
 }
 
@@ -64,6 +66,8 @@ type AccountModelsResponse struct {
 	Models     []CatalogModel `json:"models"`
 	// ModelCooldowns mirrors the dashboard's model cooldown list for the modal view.
 	ModelCooldowns []ModelCooldown `json:"model_cooldowns,omitempty"`
+	// FreeBlockedModels lists models currently blocked after losing their free marker.
+	FreeBlockedModels []BlockedModel `json:"free_blocked_models,omitempty"`
 }
 
 // ManagementResult is returned by Service.HandleManagement for plugin management/resource routes.
@@ -124,6 +128,19 @@ func (s *Service) HandleManagement(ctx context.Context, callbackID string, call 
 			return ManagementResult{}, err
 		}
 		return jsonManagementResult(http.StatusOK, resp)
+
+	case method == http.MethodPost && path == base+"/models/allow-paid":
+		var req struct {
+			AuthIndex string `json:"auth_index"`
+			Model     string `json:"model"`
+		}
+		if err := decode(body, &req); err != nil {
+			return ManagementResult{}, err
+		}
+		if err := s.allowPaidAfterFree(ctx, callbackID, call, req.AuthIndex, req.Model); err != nil {
+			return ManagementResult{}, err
+		}
+		return jsonManagementResult(http.StatusOK, map[string]any{"ok": true})
 
 	case method == http.MethodPost && path == base+"/transfer/preview":
 		var req struct {
@@ -277,6 +294,7 @@ func (s *Service) buildDashboard(ctx context.Context, callbackID string, call fu
 	}
 
 	accounts := make([]DashboardAccount, len(entries))
+	blockedByAccount := make([][]BlockedModel, len(entries))
 	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	now := time.Now().UTC()
@@ -353,6 +371,13 @@ func (s *Service) buildDashboard(ctx context.Context, callbackID string, call fu
 				item.DailyStatus = cached.DailyStatus
 			}
 			item.ModelCooldowns = s.modelCooldownsFor(e.ID, e.AuthIndex)
+			if rErr == nil && validModelSnapshot(rec.Stored.ModelSnapshot, rec.Auth.ID, rec.Site.id) {
+				exposed := rec.Stored.ModelSnapshot.Models
+				if s.excludeAutoModelsEnabled() {
+					exposed = filterCatalogModels(rec.Site.id, exposed)
+				}
+				blockedByAccount[idx] = freeBlockedModels(rec.Stored, rec.Auth.ID, rec.Site.id, exposed, s.Config())
+			}
 
 			accounts[idx] = item
 		}(i, entry)
@@ -366,6 +391,7 @@ func (s *Service) buildDashboard(ctx context.Context, callbackID string, call fu
 		Fields:                ConfigFields(),
 		Scheduler:             s.SchedulerSnapshot(),
 		PrefixConflictWarning: !cfg.CNModelPrefix && !cfg.IntlModelPrefix,
+		FreeBlockedModels:     mergeBlockedModels(blockedByAccount),
 		Accounts:              accounts,
 	}, nil
 }
@@ -431,14 +457,15 @@ func (s *Service) fetchAccountModels(ctx context.Context, callbackID string, cal
 			models = filterCatalogModels(rec.Site.id, models)
 		}
 		return AccountModelsResponse{
-			AuthIndex:      rec.AuthIndex,
-			Label:          label,
-			Site:           rec.Site.id,
-			Prefix:         prefix,
-			CapturedAt:     &capturedAt,
-			Source:         "snapshot",
-			Models:         models,
-			ModelCooldowns: s.modelCooldownsFor(rec.Auth.ID, authIndex),
+			AuthIndex:         rec.AuthIndex,
+			Label:             label,
+			Site:              rec.Site.id,
+			Prefix:            prefix,
+			CapturedAt:        &capturedAt,
+			Source:            "snapshot",
+			Models:            models,
+			ModelCooldowns:    s.modelCooldownsFor(rec.Auth.ID, authIndex),
+			FreeBlockedModels: freeBlockedModels(rec.Stored, rec.Auth.ID, rec.Site.id, models, s.Config()),
 		}, nil
 	}
 
@@ -477,12 +504,7 @@ func (s *Service) fetchAccountModels(ctx context.Context, callbackID string, cal
 	if models == nil {
 		models = []CatalogModel{}
 	}
-	rec.Stored.ModelSnapshot = &modelSnapshot{
-		AuthID:     rec.Auth.ID,
-		Site:       rec.Site.id,
-		CapturedAt: now,
-		Models:     models,
-	}
+	rec.Stored.ModelSnapshot = newModelSnapshot(rec.Stored.ModelSnapshot, rec.Auth.ID, rec.Site.id, models, now, s.Config())
 	rec.Stored.ModelDiscoveryFailure = ""
 	if nextAuth, aErr := authFromCredential(rec.Stored, rec.Auth.Metadata); aErr == nil {
 		if saveErr := hostAuthSaveCredential(call, rec, nextAuth); saveErr != nil {
@@ -497,13 +519,100 @@ func (s *Service) fetchAccountModels(ctx context.Context, callbackID string, cal
 		exposedModels = filterCatalogModels(rec.Site.id, exposedModels)
 	}
 	return AccountModelsResponse{
-		AuthIndex:      rec.AuthIndex,
-		Label:          label,
-		Site:           rec.Site.id,
-		Prefix:         prefix,
-		CapturedAt:     &now,
-		Source:         "live",
-		Models:         exposedModels,
-		ModelCooldowns: s.modelCooldownsFor(rec.Auth.ID, authIndex),
+		AuthIndex:         rec.AuthIndex,
+		Label:             label,
+		Site:              rec.Site.id,
+		Prefix:            prefix,
+		CapturedAt:        &now,
+		Source:            "live",
+		Models:            exposedModels,
+		ModelCooldowns:    s.modelCooldownsFor(rec.Auth.ID, authIndex),
+		FreeBlockedModels: freeBlockedModels(rec.Stored, rec.Auth.ID, rec.Site.id, exposedModels, s.Config()),
 	}, nil
+}
+
+func (s *Service) allowPaidAfterFree(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), authIndex, model string) error {
+	authIndex = strings.TrimSpace(authIndex)
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return failure("invalid_request", "model is required", 400)
+	}
+	cfg := s.Config()
+	if authIndex != "" {
+		cleared, err := s.allowPaidForAuth(ctx, callbackID, call, authIndex, model, cfg)
+		if err != nil {
+			return err
+		}
+		if !cleared {
+			return failure("invalid_request", "model is not blocked by the free model guard", 400)
+		}
+		return nil
+	}
+	entries, err := hostAuthList(call)
+	if err != nil {
+		return err
+	}
+	clearedCount := 0
+	var firstErr error
+	for _, entry := range entries {
+		cleared, aErr := s.allowPaidForAuth(ctx, callbackID, call, entry.AuthIndex, model, cfg)
+		if aErr != nil {
+			if firstErr == nil {
+				firstErr = aErr
+			}
+			continue
+		}
+		if cleared {
+			clearedCount++
+		}
+	}
+	if clearedCount == 0 {
+		if firstErr != nil {
+			return firstErr
+		}
+		return failure("invalid_request", "model is not blocked by the free model guard", 400)
+	}
+	return nil
+}
+
+func (s *Service) allowPaidForAuth(ctx context.Context, callbackID string, call func(string, []byte) ([]byte, error), authIndex, model string, cfg PluginConfig) (bool, error) {
+	mu := s.accountLock(authIndex)
+	mu.Lock()
+	defer mu.Unlock()
+	rec, err := s.resolveAuthRecord(ctx, callbackID, call, authIndex, nil)
+	if err != nil {
+		return false, err
+	}
+	if rec.Stored.ModelDiscoveryFailure != "" ||
+		!validModelSnapshot(rec.Stored.ModelSnapshot, rec.Auth.ID, rec.Site.id) ||
+		rec.Stored.ModelSnapshot.FreeHistory == nil {
+		return false, nil
+	}
+	exposed := rec.Stored.ModelSnapshot.Models
+	if s.excludeAutoModelsEnabled() {
+		exposed = filterCatalogModels(rec.Site.id, exposed)
+	}
+	blocked := freeBlockedModels(rec.Stored, rec.Auth.ID, rec.Site.id, exposed, cfg)
+	if !slices.ContainsFunc(blocked, func(item BlockedModel) bool { return item.Model == model }) {
+		return false, nil
+	}
+	history := rec.Stored.ModelSnapshot.FreeHistory
+	if slices.Contains(history.Canonical, model) {
+		history.AllowedCanonical = uniqueModelIDs(append(history.AllowedCanonical, model))
+	}
+	if slices.Contains(history.Exact, model) {
+		history.AllowedExact = uniqueModelIDs(append(history.AllowedExact, model))
+	}
+	nextAuth, aErr := authFromCredential(rec.Stored, rec.Auth.Metadata)
+	if aErr != nil {
+		return false, aErr
+	}
+	if saveErr := hostAuthSaveCredential(call, rec, nextAuth); saveErr != nil {
+		emitHostLog(call, callbackID, "warn", "WorkBuddy failed to persist free model guard state", map[string]any{
+			"auth_index": rec.AuthIndex,
+			"error":      saveErr.Error(),
+		})
+		return false, failure("credential_save_failed", "WorkBuddy failed to persist free model guard state", 502)
+	}
+	return true, nil
 }

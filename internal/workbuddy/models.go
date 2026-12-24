@@ -42,10 +42,21 @@ type ModelResponse struct {
 }
 
 type modelSnapshot struct {
-	AuthID     string         `json:"auth_id"`
-	Site       string         `json:"site"`
-	CapturedAt time.Time      `json:"captured_at"`
-	Models     []CatalogModel `json:"models"`
+	AuthID      string            `json:"auth_id"`
+	Site        string            `json:"site"`
+	CapturedAt  time.Time         `json:"captured_at"`
+	Models      []CatalogModel    `json:"models"`
+	FreeHistory *modelFreeHistory `json:"free_history,omitempty"`
+}
+
+func newModelSnapshot(prev *modelSnapshot, authID, siteID string, models []CatalogModel, capturedAt time.Time, cfg PluginConfig) *modelSnapshot {
+	return &modelSnapshot{
+		AuthID:      authID,
+		Site:        siteID,
+		CapturedAt:  capturedAt,
+		Models:      models,
+		FreeHistory: buildModelFreeHistory(prev, authID, siteID, models, cfg),
+	}
 }
 
 type authModelRequest struct {
@@ -121,9 +132,17 @@ func (s *Service) discoverModelsWithMode(ctx context.Context, req authModelReque
 	status, reason := "success", "success"
 	changed := false
 	if err == nil {
-		changed = stored.ModelDiscoveryFailure != "" || !validModelSnapshot(stored.ModelSnapshot, req.AuthID, chosen.id) || !reflect.DeepEqual(stored.ModelSnapshot.Models, models)
+		nextSnapshot := newModelSnapshot(stored.ModelSnapshot, req.AuthID, chosen.id, models, time.Now().UTC(), s.Config())
+		var prevModels []CatalogModel
+		var prevHistory *modelFreeHistory
+		if stored.ModelSnapshot != nil {
+			prevModels = stored.ModelSnapshot.Models
+			prevHistory = stored.ModelSnapshot.FreeHistory
+		}
+		changed = stored.ModelDiscoveryFailure != "" || !validModelSnapshot(stored.ModelSnapshot, req.AuthID, chosen.id) ||
+			!reflect.DeepEqual(prevModels, nextSnapshot.Models) || !reflect.DeepEqual(prevHistory, nextSnapshot.FreeHistory)
 		if changed {
-			stored.ModelSnapshot = &modelSnapshot{AuthID: req.AuthID, Site: chosen.id, CapturedAt: time.Now().UTC(), Models: models}
+			stored.ModelSnapshot = nextSnapshot
 			stored.ModelDiscoveryFailure = ""
 		}
 		if len(models) == 0 {

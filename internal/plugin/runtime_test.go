@@ -43,7 +43,10 @@ func TestPublicRegistrationAndLifecycle(t *testing.T) {
 		SchemaVersion int `json:"schema_version"`
 		Metadata      struct {
 			Name, Version, Author, GitHubRepository string
-			ConfigFields                            []struct{ Name, Type string }
+			ConfigFields                            []struct {
+				Name, Type string
+				Default    any
+			}
 		}
 		Capabilities map[string]json.RawMessage
 	}
@@ -53,8 +56,17 @@ func TestPublicRegistrationAndLifecycle(t *testing.T) {
 	if string(response["ok"]) != "true" || result.SchemaVersion != 10 || result.Metadata.Name != "CPA WorkBuddy" || result.Metadata.Version != workbuddy.Version() {
 		t.Fatalf("unexpected registration: %s", response)
 	}
-	if result.Metadata.Author == "" || !strings.HasPrefix(result.Metadata.GitHubRepository, "https://github.com/") || len(result.Metadata.ConfigFields) != 8 {
-		t.Fatalf("metadata must meet CPA validPlugin with 8 ConfigFields: %+v", result.Metadata)
+	if result.Metadata.Author == "" || !strings.HasPrefix(result.Metadata.GitHubRepository, "https://github.com/") || len(result.Metadata.ConfigFields) != 9 {
+		t.Fatalf("metadata must meet CPA validPlugin with 9 ConfigFields: %+v", result.Metadata)
+	}
+	blockField := false
+	for _, field := range result.Metadata.ConfigFields {
+		if field.Name == "block_paid_after_free" && field.Type == "boolean" && field.Default == false {
+			blockField = true
+		}
+	}
+	if !blockField {
+		t.Fatalf("registration is missing block_paid_after_free metadata: %+v", result.Metadata.ConfigFields)
 	}
 	if len(result.Capabilities) != 8 || string(result.Capabilities["management_api"]) != "true" || string(result.Capabilities["quota_provider"]) != "true" || string(result.Capabilities["auth_provider"]) != "true" || string(result.Capabilities["model_provider"]) != "true" || string(result.Capabilities["executor"]) != "true" || string(result.Capabilities["executor_model_scope"]) != `"oauth"` || string(result.Capabilities["executor_input_formats"]) != `["openai","openai-response","claude","gemini"]` || string(result.Capabilities["executor_output_formats"]) != `["openai","openai-response","claude","gemini"]` {
 		t.Fatalf("unexpected capabilities: %v", result.Capabilities)
@@ -102,7 +114,7 @@ func TestPublicRegistrationAndLifecycle(t *testing.T) {
 	if err := json.Unmarshal(response["result"], &routes); err != nil {
 		t.Fatal(err)
 	}
-	if len(routes.Routes) != 12 || routes.Routes[0].Method != "GET" || routes.Routes[0].Path != "/v0/management/plugins/cpa-workbuddy/status" {
+	if len(routes.Routes) != 13 || routes.Routes[0].Method != "GET" || routes.Routes[0].Path != "/v0/management/plugins/cpa-workbuddy/status" {
 		t.Fatalf("unexpected routes: %s", response)
 	}
 	transferRoutes := map[string]bool{}
@@ -110,6 +122,9 @@ func TestPublicRegistrationAndLifecycle(t *testing.T) {
 		if route.Method == "POST" {
 			transferRoutes[route.Path] = true
 		}
+	}
+	if !transferRoutes["/v0/management/plugins/cpa-workbuddy/models/allow-paid"] {
+		t.Fatalf("management.register is missing models/allow-paid: %s", response)
 	}
 	for _, path := range []string{"preview", "export", "import"} {
 		want := "/v0/management/plugins/cpa-workbuddy/transfer/" + path

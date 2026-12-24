@@ -86,6 +86,9 @@ func (s *Service) prepareChat(req executorRequest) (preparedChat, error) {
 		format = "claude"
 	}
 	capabilities := accountChatModel(stored, req.AuthID, model)
+	if err := s.enforceFreeModelGuard(stored, req.AuthID, requestedModel, model, capabilities); err != nil {
+		return preparedChat{}, err
+	}
 	translation, payload, err := translateChatRequest(req, format, model, capabilities)
 	if err != nil {
 		return preparedChat{}, err

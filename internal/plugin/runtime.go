@@ -242,6 +242,7 @@ func (r *Runtime) Handle(method string, raw []byte) []byte {
 					{Method: "GET", Path: SettingsPath},
 					{Method: "PUT", Path: SettingsPath},
 					{Method: "GET", Path: ModelsPath},
+					{Method: "POST", Path: ModelsPath + "/allow-paid"},
 					{Method: "POST", Path: TransferBasePath + "/preview"},
 					{Method: "POST", Path: TransferBasePath + "/export"},
 					{Method: "POST", Path: TransferBasePath + "/import"},

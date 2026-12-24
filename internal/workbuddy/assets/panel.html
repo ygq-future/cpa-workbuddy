@@ -1556,6 +1556,10 @@
       line-height: 1.45;
     }
 
+    .overview-blocked-banner {
+      margin-bottom: 12px;
+    }
+
     .quota-idle-strip {
       border: 1px dashed var(--border-color);
       border-radius: 10px;
@@ -2572,6 +2576,49 @@
       color: var(--text-secondary);
     }
 
+    .models-blocked-notice {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 10px 12px;
+      border: 1px solid color-mix(in srgb, var(--warning-color) 35%, var(--border-color));
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--warning-color) 8%, var(--bg-secondary));
+      flex-shrink: 0;
+    }
+    .models-blocked-notice[hidden] {
+      display: none;
+    }
+    .models-blocked-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+    .models-blocked-desc {
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--text-secondary);
+    }
+    .models-blocked-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .models-blocked-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 4px 2px 8px;
+      border: 1px solid var(--border-color);
+      border-radius: 9999px;
+      background: var(--floating-surface);
+      font-size: 11.5px;
+    }
+    .models-blocked-id {
+      font-family: var(--font-mono);
+      color: var(--text-primary);
+      overflow-wrap: anywhere;
+    }
     .models-toolbar {
       display: flex;
       flex-wrap: wrap;
@@ -3254,6 +3301,8 @@
             </div>
           </div>
 
+          <div id="overviewBlockedBanner" class="models-blocked-notice overview-blocked-banner" hidden></div>
+
           <div id="credentialsStage" class="slide-stage">
             <div id="credentialsContainer" class="credentials-grid">
               <div class="empty-state">加载中...</div>
@@ -3420,6 +3469,18 @@
                 <div class="field-control">
                   <label class="toggle-switch">
                     <input type="checkbox" id="cfgSmartAggregation" checked onchange="onConfigFormInput()">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field-copy">
+                  <label class="field-title" for="cfgBlockPaidAfterFree">免费模型降级阻断</label>
+                  <span class="field-hint">记录模型曾为免费的状态；免费标识消失后阻断付费倍率请求，关闭时不记录</span>
+                </div>
+                <div class="field-control">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="cfgBlockPaidAfterFree" onchange="onConfigFormInput()">
                     <span class="toggle-slider"></span>
                   </label>
                 </div>
@@ -3636,6 +3697,7 @@
         </div>
       </div>
       <div class="modal-body">
+        <div id="modelsBlockedNotice" class="models-blocked-notice" hidden></div>
         <div class="models-toolbar">
           <div class="models-toolbar-left">
             <div id="modelTierSegmented" class="segmented" role="tablist" aria-label="模型计费筛选">
@@ -5266,6 +5328,7 @@
         cn_model_prefix: el("cfgCnPrefix").checked,
         intl_model_prefix: el("cfgIntlPrefix").checked,
         smart_model_aggregation: el("cfgSmartAggregation").checked,
+        block_paid_after_free: el("cfgBlockPaidAfterFree").checked,
         exclude_auto_models: el("cfgExcludeAutoModels").checked,
         auto_checkin_enabled: el("cfgAutoEnabled").checked,
         auto_checkin_time: el("cfgAnchorTime").value.trim(),
@@ -5315,6 +5378,7 @@
         cur.cn_model_prefix !== savedConfigSnapshot.cn_model_prefix ||
         cur.intl_model_prefix !== savedConfigSnapshot.intl_model_prefix ||
         cur.smart_model_aggregation !== savedConfigSnapshot.smart_model_aggregation ||
+        cur.block_paid_after_free !== savedConfigSnapshot.block_paid_after_free ||
         cur.exclude_auto_models !== savedConfigSnapshot.exclude_auto_models ||
         cur.auto_checkin_enabled !== savedConfigSnapshot.auto_checkin_enabled ||
         cur.auto_checkin_time !== savedConfigSnapshot.auto_checkin_time ||
@@ -5355,6 +5419,7 @@
         cn_model_prefix: !!cfg.cn_model_prefix,
         intl_model_prefix: !!cfg.intl_model_prefix,
         smart_model_aggregation: !!cfg.smart_model_aggregation,
+        block_paid_after_free: cfg.block_paid_after_free === true,
         exclude_auto_models: cfg.exclude_auto_models !== false,
         auto_checkin_enabled: !!cfg.auto_checkin_enabled,
         auto_checkin_time: cfg.auto_checkin_time || "09:00",
@@ -5364,6 +5429,7 @@
       el("cfgCnPrefix").checked = savedConfigSnapshot.cn_model_prefix;
       el("cfgIntlPrefix").checked = savedConfigSnapshot.intl_model_prefix;
       el("cfgSmartAggregation").checked = savedConfigSnapshot.smart_model_aggregation;
+      el("cfgBlockPaidAfterFree").checked = savedConfigSnapshot.block_paid_after_free;
       el("cfgExcludeAutoModels").checked = savedConfigSnapshot.exclude_auto_models;
       el("cfgAutoEnabled").checked = savedConfigSnapshot.auto_checkin_enabled;
       el("cfgAnchorTime").value = savedConfigSnapshot.auto_checkin_time;
@@ -5487,9 +5553,15 @@
       if (acc.disabled) return makeBadge("已禁用", "badge-subtle", true);
       if (acc.unavailable) {
         if (isModelCooldownOnly(acc)) return makeBadge("模型冷却中", "badge-warning", true);
-        return makeBadge("不可用", "badge-danger", true);
+        const badge = makeBadge("暂时异常", "badge-warning", true);
+        badge.title = "凭证临时异常，通常下次请求会自动恢复；如持续出现请检查登录状态";
+        return badge;
       }
-      if (acc.error && !acc.quota) return makeBadge("异常", "badge-danger", true);
+      if (acc.error && !acc.quota) {
+        const badge = makeBadge("探测异常", "badge-warning", true);
+        badge.title = acc.error;
+        return badge;
+      }
       if (acc.token_expired) return makeBadge("Token 过期", "badge-warning", true);
       if (acc.quota && Number(acc.quota.total || 0) > 0 && Number(acc.quota.remaining || 0) <= 0) {
         return makeBadge("额度耗尽", "badge-danger", true);
@@ -5843,6 +5915,7 @@
       el("valDailyDone").textContent = `${dailyDone} / ${all.length}`;
       el("valDailyDesc").textContent = all.length === 0 ? "暂无账号" : `国内已签 ${cnDone} · 国际已签 ${intlDone}`;
 
+      renderOverviewBlockedBanner(dashboardData.free_blocked_models || []);
       renderCredentialsList();
       syncAllIndicators(true);
     }
@@ -5879,6 +5952,7 @@
       siteBadge.className = "badge " + (acc.site === "workbuddy" ? "badge-cn" : "badge-intl");
       el("modelsPrefixBadge").textContent = "加载中...";
       el("modelsListBody").innerHTML = '<div class="models-loading-state"><span class="btn-spinner"></span><span>正在读取账号模型列表...</span></div>';
+      renderFreeBlockedModels([]);
       el("modelsSourceInfo").textContent = "--";
       el("cntModelsAll").textContent = "0";
       el("cntModelsFree").textContent = "0";
@@ -5913,6 +5987,7 @@
         el("modelsPrefixBadge").textContent = data.prefix ? ("前缀 " + data.prefix) : "无前缀";
         el("modelsSourceInfo").textContent = (data.source === "live" ? "实时拉取" : "本地快照") +
           (data.captured_at ? (" · 更新于 " + formatTime(data.captured_at)) : "");
+        renderFreeBlockedModels(data.free_blocked_models || []);
         renderModelsList();
       } catch (err) {
         if (err.status !== 401) {
@@ -5940,6 +6015,100 @@
       return String(v);
     }
 
+    function renderOverviewBlockedBanner(blocked) {
+      const box = el("overviewBlockedBanner");
+      if (!box) return;
+      box.textContent = "";
+      const models = (Array.isArray(blocked) ? blocked : [])
+        .map(item => item && item.model)
+        .filter(Boolean);
+      const uniqueModels = Array.from(new Set(models)).sort();
+      if (uniqueModels.length === 0) {
+        box.hidden = true;
+        return;
+      }
+      const title = document.createElement("div");
+      title.className = "models-blocked-title";
+      title.textContent = `免费降级阻断（${uniqueModels.length} 个模型）`;
+      const desc = document.createElement("div");
+      desc.className = "models-blocked-desc";
+      desc.textContent = "以下模型曾为免费，当前已按付费请求拦截；允许付费后将对该模型的所有凭证生效。";
+      const list = document.createElement("div");
+      list.className = "models-blocked-list";
+      for (const model of uniqueModels) {
+        const chip = document.createElement("span");
+        chip.className = "models-blocked-item";
+        const id = document.createElement("span");
+        id.className = "models-blocked-id";
+        id.textContent = model;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-secondary btn-xs";
+        btn.textContent = "允许付费";
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          clearFreeBlockedModel(model);
+        };
+        chip.append(id, btn);
+        list.appendChild(chip);
+      }
+      box.append(title, desc, list);
+      box.hidden = false;
+    }
+
+    function renderFreeBlockedModels(blocked) {
+      const box = el("modelsBlockedNotice");
+      if (!box) return;
+      box.textContent = "";
+      const items = Array.isArray(blocked) ? blocked : [];
+      if (items.length === 0) {
+        box.hidden = true;
+        return;
+      }
+      const title = document.createElement("div");
+      title.className = "models-blocked-title";
+      title.textContent = "免费降级阻断";
+      const desc = document.createElement("div");
+      desc.className = "models-blocked-desc";
+      desc.textContent = "以下模型曾为免费，当前已按付费请求拦截；清除标识后将按普通付费模型继续调度。";
+      const list = document.createElement("div");
+      list.className = "models-blocked-list";
+      for (const item of items) {
+        const chip = document.createElement("span");
+        chip.className = "models-blocked-item";
+        const id = document.createElement("span");
+        id.className = "models-blocked-id";
+        id.textContent = item.model || "";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-secondary btn-xs";
+        btn.textContent = "允许付费";
+        btn.onclick = () => clearFreeBlockedModel(item.model);
+        chip.append(id, btn);
+        list.appendChild(chip);
+      }
+      box.append(title, desc, list);
+      box.hidden = false;
+    }
+
+    async function clearFreeBlockedModel(model) {
+      if (!model) return;
+      try {
+        await apiFetch(MGMT_BASE + "/models/allow-paid", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model }),
+        });
+        showToast("已对该模型的所有凭证允许付费：" + model, "success");
+        await loadDashboard(false);
+        if (currentModelsData && currentModelsData.auth_index && el("modelsModal") && !el("modelsModal").hidden) {
+          await loadAccountModels(currentModelsData.auth_index, false);
+        }
+      } catch (err) {
+        if (err.status !== 401) showToast("清除失败：" + err.message, "error");
+      }
+    }
+
     function renderModelsList() {
       const listEl = el("modelsListBody");
       if (!currentModelsData || !Array.isArray(currentModelsData.models)) {
@@ -5961,6 +6130,10 @@
       const cooldownByModel = new Map();
       for (const c of (currentModelsData.model_cooldowns || [])) {
         if (c && c.model) cooldownByModel.set(String(c.model).toLowerCase(), c);
+      }
+      const blockedRaw = new Set();
+      for (const b of (currentModelsData.free_blocked_models || [])) {
+        for (const raw of (b.raw_ids || [])) blockedRaw.add(String(raw).toLowerCase());
       }
       const items = all
         .filter(m => {
@@ -6009,6 +6182,11 @@
           const coolTag = makeBadge("冷却至 " + formatTime(cooldown.reset_at), "badge-warning");
           coolTag.title = "用量频率限制未重置（" + (cooldown.reason || "--") + "）· " + formatRemaining(cooldown.reset_at);
           idLine.appendChild(coolTag);
+        }
+        if (blockedRaw.has(String(m.id || "").toLowerCase())) {
+          const blockedTag = makeBadge("已阻断", "badge-warning");
+          blockedTag.title = "曾为免费，当前非免费，已阻断付费请求；可在上方清除标识";
+          idLine.appendChild(blockedTag);
         }
 
         if (m.images) {

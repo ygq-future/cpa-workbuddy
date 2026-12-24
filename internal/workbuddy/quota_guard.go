@@ -21,8 +21,8 @@ func catalogModelIsFree(model *CatalogModel) bool {
 	if model == nil {
 		return false
 	}
-	if model.Free != nil && *model.Free {
-		return true
+	if model.Free != nil {
+		return *model.Free
 	}
 	return isFreeCatalogModel(*model)
 }

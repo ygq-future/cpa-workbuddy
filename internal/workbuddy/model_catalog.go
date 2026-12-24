@@ -26,6 +26,13 @@ type CatalogModel struct {
 	Free            *bool    `json:"free,omitempty"`
 }
 
+type modelFreeHistory struct {
+	Canonical        []string `json:"canonical,omitempty"`
+	Exact            []string `json:"exact,omitempty"`
+	AllowedCanonical []string `json:"allowed_canonical,omitempty"`
+	AllowedExact     []string `json:"allowed_exact,omitempty"`
+}
+
 type catalogConfig struct {
 	Agents          []*catalogAgent     `json:"agents"`
 	Models          []*catalogDetail    `json:"models"`
@@ -265,6 +272,112 @@ func isFreeCatalogModel(m CatalogModel) bool {
 		return true
 	}
 	return strings.Contains(strings.ToLower(m.ID), "free") || strings.Contains(strings.ToLower(m.Name), "free")
+}
+
+// buildModelFreeHistory records every model observed as free while the guard
+// is enabled. Existing history is preserved across snapshot refreshes.
+func buildModelFreeHistory(prev *modelSnapshot, authID, siteID string, models []CatalogModel, cfg PluginConfig) *modelFreeHistory {
+	if !cfg.BlockPaidAfterFree {
+		return nil
+	}
+	history := &modelFreeHistory{}
+	if validModelSnapshot(prev, authID, siteID) && prev.FreeHistory != nil {
+		history.Canonical = append(history.Canonical, prev.FreeHistory.Canonical...)
+		history.Exact = append(history.Exact, prev.FreeHistory.Exact...)
+		history.AllowedCanonical = append(history.AllowedCanonical, prev.FreeHistory.AllowedCanonical...)
+		history.AllowedExact = append(history.AllowedExact, prev.FreeHistory.AllowedExact...)
+	}
+	recordFreeModels(history, models)
+	pruneModelFreeHistory(history, models)
+	history.Canonical = uniqueModelIDs(history.Canonical)
+	history.Exact = uniqueModelIDs(history.Exact)
+	history.AllowedCanonical = uniqueModelIDs(history.AllowedCanonical)
+	history.AllowedExact = uniqueModelIDs(history.AllowedExact)
+	if len(history.Canonical) == 0 && len(history.Exact) == 0 {
+		return nil
+	}
+	return history
+}
+
+func pruneModelFreeHistory(history *modelFreeHistory, models []CatalogModel) {
+	exactPresent := make(map[string]bool, len(models))
+	canonicalPresent := make(map[string]bool, len(models))
+	for _, model := range models {
+		if model.ID == "" {
+			continue
+		}
+		exactPresent[model.ID] = true
+		canonicalPresent[canonicalModelID(model.ID)] = true
+	}
+	history.Canonical = filterModelIDs(history.Canonical, canonicalPresent)
+	history.Exact = filterModelIDs(history.Exact, exactPresent)
+	history.AllowedCanonical = filterModelIDs(history.AllowedCanonical, canonicalPresent)
+	history.AllowedExact = filterModelIDs(history.AllowedExact, exactPresent)
+}
+
+func filterModelIDs(ids []string, present map[string]bool) []string {
+	out := ids[:0]
+	for _, id := range ids {
+		if present[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func modelFreeHistoryMatches(history *modelFreeHistory, smartAggregation bool, requestedModel string) bool {
+	if history == nil {
+		return false
+	}
+	if smartAggregation && requestedModel == canonicalModelID(requestedModel) {
+		return slices.Contains(history.Canonical, requestedModel)
+	}
+	return slices.Contains(history.Exact, requestedModel)
+}
+
+func modelFreeHistoryAllowed(history *modelFreeHistory, requestedModel string) bool {
+	if history == nil {
+		return false
+	}
+	return slices.Contains(history.AllowedCanonical, canonicalModelID(requestedModel)) ||
+		slices.Contains(history.AllowedExact, requestedModel)
+}
+
+func removeModelID(ids []string, target string) []string {
+	if target == "" {
+		return ids
+	}
+	out := ids[:0]
+	for _, id := range ids {
+		if id != target {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func recordFreeModels(history *modelFreeHistory, models []CatalogModel) {
+	for _, model := range models {
+		if model.ID == "" || !catalogModelIsFree(&model) {
+			continue
+		}
+		canonical := canonicalModelID(model.ID)
+		history.Exact = append(history.Exact, model.ID)
+		history.Canonical = append(history.Canonical, canonical)
+		// A model that becomes free again starts a new transition, so an
+		// earlier manual ignore must not silently allow the next downgrade.
+		history.AllowedExact = removeModelID(history.AllowedExact, model.ID)
+		history.AllowedCanonical = removeModelID(history.AllowedCanonical, canonical)
+	}
+}
+
+func uniqueModelIDs(ids []string) []string {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := slices.Clone(ids)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func aggregateCatalogModels(models []CatalogModel) []CatalogModel {

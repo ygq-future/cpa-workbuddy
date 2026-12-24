@@ -112,14 +112,23 @@ func TestNativeABI(t *testing.T) {
 				SchemaVersion int `json:"schema_version"`
 				Metadata      struct {
 					Name, Version, Author, GitHubRepository string
-					ConfigFields                            []struct{ Name, Type string }
+					ConfigFields                            []struct {
+						Name, Type string
+						Default    any
+					}
 				}
 				Capabilities map[string]json.RawMessage
 			}
 			if err := json.Unmarshal(envelope.Result, &result); err != nil {
 				t.Fatal(err)
 			}
-			if !envelope.OK || envelope.Error != nil || result.SchemaVersion != 10 || result.Metadata.Name != "CPA WorkBuddy" || result.Metadata.Version != expectedVersion || result.Metadata.Author != "sheepyu" || result.Metadata.GitHubRepository != "https://github.com/ygq-future/cpa-workbuddy" || len(result.Metadata.ConfigFields) != 8 || len(result.Capabilities) != 8 || string(result.Capabilities["management_api"]) != "true" || string(result.Capabilities["quota_provider"]) != "true" || string(result.Capabilities["auth_provider"]) != "true" || string(result.Capabilities["model_provider"]) != "true" || string(result.Capabilities["executor"]) != "true" || string(result.Capabilities["executor_model_scope"]) != `"oauth"` || string(result.Capabilities["executor_input_formats"]) != `["openai","openai-response","claude","gemini"]` || string(result.Capabilities["executor_output_formats"]) != `["openai","openai-response","claude","gemini"]` {
+			blockField := false
+			for _, field := range result.Metadata.ConfigFields {
+				if field.Name == "block_paid_after_free" && field.Type == "boolean" && field.Default == false {
+					blockField = true
+				}
+			}
+			if !envelope.OK || envelope.Error != nil || result.SchemaVersion != 10 || result.Metadata.Name != "CPA WorkBuddy" || result.Metadata.Version != expectedVersion || result.Metadata.Author != "sheepyu" || result.Metadata.GitHubRepository != "https://github.com/ygq-future/cpa-workbuddy" || len(result.Metadata.ConfigFields) != 9 || !blockField || len(result.Capabilities) != 8 || string(result.Capabilities["management_api"]) != "true" || string(result.Capabilities["quota_provider"]) != "true" || string(result.Capabilities["auth_provider"]) != "true" || string(result.Capabilities["model_provider"]) != "true" || string(result.Capabilities["executor"]) != "true" || string(result.Capabilities["executor_model_scope"]) != `"oauth"` || string(result.Capabilities["executor_input_formats"]) != `["openai","openai-response","claude","gemini"]` || string(result.Capabilities["executor_output_formats"]) != `["openai","openai-response","claude","gemini"]` {
 				t.Fatalf("registration violates CPA contract: %s", raw)
 			}
 		case "routes":
@@ -130,7 +139,7 @@ func TestNativeABI(t *testing.T) {
 			if err := json.Unmarshal(envelope.Result, &result); err != nil {
 				t.Fatal(err)
 			}
-			if !envelope.OK || len(result.Routes) != 12 || result.Routes[0].Method != "GET" || result.Routes[0].Path != "/v0/management/plugins/cpa-workbuddy/status" || len(result.Resources) != 1 || result.Resources[0].Path != "/panel" {
+			if !envelope.OK || len(result.Routes) != 13 || result.Routes[0].Method != "GET" || result.Routes[0].Path != "/v0/management/plugins/cpa-workbuddy/status" || len(result.Resources) != 1 || result.Resources[0].Path != "/panel" {
 				t.Fatalf("unexpected management registration: %s", raw)
 			}
 			transferRoutes := map[string]bool{}
@@ -138,6 +147,9 @@ func TestNativeABI(t *testing.T) {
 				if route.Method == "POST" {
 					transferRoutes[route.Path] = true
 				}
+			}
+			if !transferRoutes["/v0/management/plugins/cpa-workbuddy/models/allow-paid"] {
+				t.Fatalf("management.register is missing models/allow-paid: %s", raw)
 			}
 			for _, path := range []string{"preview", "export", "import"} {
 				want := "/v0/management/plugins/cpa-workbuddy/transfer/" + path

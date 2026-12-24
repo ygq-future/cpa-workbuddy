@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -159,10 +160,11 @@ func (s *Service) runScheduledWindow(window dailyWindow, cfg PluginConfig, handl
 	var gap time.Duration
 	missed := 0
 	known := make(map[[2]string]struct{})
+	planned := make(map[[2]string]struct{})
 	nextPoll := window.start
 	defer func() {
 		if s.execCtx.Err() == nil && (finished || len(results) > 0) {
-			s.finishScheduledWindow(s.currentHostCall(), results, missed, listErr)
+			s.finishScheduledWindow(s.currentHostCall(), results, len(planned), len(slots), missed, listErr)
 		}
 	}()
 
@@ -170,6 +172,7 @@ func (s *Service) runScheduledWindow(window dailyWindow, cfg PluginConfig, handl
 		now := time.Now()
 		if !now.Before(window.end) {
 			missed = len(slots)
+			slots = nil
 			return s.sameSchedule(cfg)
 		}
 		if !now.Before(nextPoll) {
@@ -187,7 +190,9 @@ func (s *Service) runScheduledWindow(window dailyWindow, cfg PluginConfig, handl
 				start := maxTime(window.start, now)
 				added := planScheduledAccounts(entries, start, window.end, cryptoJitterOffset)
 				for _, slot := range added {
-					known[scheduledCredentialKey(slot.entry)] = struct{}{}
+					key := scheduledCredentialKey(slot.entry)
+					known[key] = struct{}{}
+					planned[key] = struct{}{}
 				}
 				if gap == 0 && len(added) > 0 {
 					gap = max(time.Second, min(time.Minute, window.end.Sub(start)/time.Duration(len(added))/2))
@@ -214,7 +219,8 @@ func (s *Service) runScheduledWindow(window dailyWindow, cfg PluginConfig, handl
 					}
 					if outcome == scheduledRan || res.Outcome != "" {
 						results = append(results, res)
-						if err := s.recordSchedulerLastRun(time.Now(), summarizeDailyResults(results, nil)); err != nil {
+						progress := schedulerSummaryProgress{total: len(planned), pending: len(slots)}
+						if err := s.recordSchedulerLastRun(time.Now(), summarizeDailyResults(results, nil, progress)); err != nil {
 							emitHostLog(s.currentHostCall(), "", "warn", "WorkBuddy daily scheduled check-in state save failed", map[string]any{"error": err.Error()})
 						}
 						// Even overdue slots must not fire immediately after one another.
@@ -318,21 +324,9 @@ func (s *Service) executeScheduledAccount(call func(string, []byte) ([]byte, err
 	return res, scheduledRan
 }
 
-func (s *Service) finishScheduledWindow(call func(string, []byte) ([]byte, error), results []DailyActionResult, missed int, err error) {
+func (s *Service) finishScheduledWindow(call func(string, []byte) ([]byte, error), results []DailyActionResult, total, pending, missed int, err error) {
 	finishedAt := time.Now().UTC()
-	summary := summarizeDailyResults(results, nil)
-	if err != nil && len(results) > 0 {
-		summary += "；最后一次检查账号失败: " + err.Error()
-	} else if err != nil {
-		summary = summarizeDailyResults(results, err)
-	}
-	if missed > 0 {
-		if len(results) == 0 {
-			summary = fmt.Sprintf("窗口已结束，未执行 %d 个账号", missed)
-		} else {
-			summary += fmt.Sprintf("，窗口结束未执行 %d", missed)
-		}
-	}
+	summary := summarizeDailyResults(results, err, schedulerSummaryProgress{total: total, pending: pending, missed: missed})
 	recordAt := finishedAt
 	if len(results) > 0 {
 		// The last execution already stamped LastRunAt; keep the actual run time
@@ -366,25 +360,103 @@ func maxTime(first time.Time, others ...time.Time) time.Time {
 	return first
 }
 
-func summarizeDailyResults(results []DailyActionResult, err error) string {
-	if err != nil {
-		return "执行失败: " + err.Error()
-	}
-	if len(results) == 0 {
-		return "无可用账号"
-	}
-	var claimed, done, failed int
+type schedulerSummaryProgress struct {
+	total   int
+	pending int
+	missed  int
+}
+
+type dailyResultCounts struct {
+	claimed    int
+	done       int
+	failed     int
+	inactive   int
+	ineligible int
+	pending    int
+	other      int
+}
+
+func countDailyResults(results []DailyActionResult) dailyResultCounts {
+	var counts dailyResultCounts
 	for _, r := range results {
 		switch r.Outcome {
 		case "claimed":
-			claimed++
+			counts.claimed++
 		case "done":
-			done++
+			counts.done++
 		case "failed":
-			failed++
+			counts.failed++
+		case "inactive":
+			counts.inactive++
+		case "ineligible":
+			counts.ineligible++
+		case "pending":
+			counts.pending++
+		default:
+			counts.other++
 		}
 	}
-	return fmt.Sprintf("总计 %d 个账号：新签到 %d，已完成 %d，失败 %d", len(results), claimed, done, failed)
+	return counts
+}
+
+func formatDailyCounts(counts dailyResultCounts) string {
+	parts := []string{
+		fmt.Sprintf("新签到 %d", counts.claimed),
+		fmt.Sprintf("已签到 %d", counts.done),
+		fmt.Sprintf("失败 %d", counts.failed),
+	}
+	if counts.inactive > 0 {
+		parts = append(parts, fmt.Sprintf("活动未开启 %d", counts.inactive))
+	}
+	if counts.ineligible > 0 {
+		parts = append(parts, fmt.Sprintf("不可用 %d", counts.ineligible))
+	}
+	if counts.pending > 0 {
+		parts = append(parts, fmt.Sprintf("待签到 %d", counts.pending))
+	}
+	if counts.other > 0 {
+		parts = append(parts, fmt.Sprintf("其他 %d", counts.other))
+	}
+	return strings.Join(parts, "，")
+}
+
+func summarizeDailyResults(results []DailyActionResult, err error, progress schedulerSummaryProgress) string {
+	total := max(progress.total, len(results))
+	pending := max(progress.pending, 0)
+	missed := max(progress.missed, 0)
+	processed := max(total-pending-missed, len(results))
+	skipped := max(processed-len(results), 0)
+	counts := countDailyResults(results)
+
+	var summary string
+	switch {
+	case total == 0 && len(results) == 0:
+		if err != nil {
+			return "执行失败: " + err.Error()
+		}
+		return "无可用账号"
+	case pending > 0:
+		summary = fmt.Sprintf("窗口进行中：已处理 %d/%d 个账号（%s", processed, total, formatDailyCounts(counts))
+		if skipped > 0 {
+			summary += fmt.Sprintf("，跳过 %d", skipped)
+		}
+		summary += fmt.Sprintf("），待执行 %d", pending)
+	case missed > 0 && len(results) == 0 && skipped == 0:
+		summary = fmt.Sprintf("窗口已结束：共 %d 个账号均未执行", total)
+	default:
+		parts := []string{formatDailyCounts(counts)}
+		if skipped > 0 {
+			parts = append(parts, fmt.Sprintf("跳过 %d", skipped))
+		}
+		if missed > 0 {
+			parts = append(parts, fmt.Sprintf("未执行 %d", missed))
+		}
+		summary = fmt.Sprintf("共 %d 个账号：%s", total, strings.Join(parts, "，"))
+	}
+	if err != nil {
+		summary += "；最后一次检查账号失败: " + err.Error()
+	}
+	return summary
 }
 
 // ComputeNextJitteredRun picks the next execution timestamp at anchorTime (HH:MM)

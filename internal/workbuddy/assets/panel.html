@@ -3422,7 +3422,7 @@
                       <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>
                     </div>
                   </div>
-                  <span class="field-hint field-hint-mono" id="cfgSchedulerDetail">下次调度（窗口开启或下个账号）：-- · 上次结果：--</span>
+                  <span class="field-hint field-hint-mono" id="cfgSchedulerDetail">下次调度（窗口开启或下个账号）：-- · 最近执行：--</span>
                 </div>
               </div>
             </div>
@@ -5187,7 +5187,7 @@
             : "已暂停自动执行 · 点击开启 →";
         }
         el("valLastRun").textContent = lastText;
-        el("cfgSchedulerDetail").textContent = `下次调度（窗口开启或下个账号）：${nextText} · 上次结果：${lastText}`;
+        el("cfgSchedulerDetail").textContent = `下次调度（窗口开启或下个账号）：${nextText} · 最近执行：${lastText}`;
         badge.className = "schedule-pill " + (scheduler.enabled ? "active" : "paused");
         badgeTxt.textContent = scheduler.enabled ? `自动调度 ${savedConfigSnapshot.auto_checkin_time}` : "调度已暂停";
       }

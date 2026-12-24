@@ -2112,7 +2112,7 @@
     .field-row {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
-      align-items: center;
+      align-items: start;
       gap: 10px 20px;
       min-height: 64px;
       padding: 13px 18px;
@@ -2143,6 +2143,72 @@
       color: var(--text-secondary);
       line-height: 1.5;
     }
+    .field-row .field-hint {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      overflow-wrap: anywhere;
+    }
+    .field-row .field-hint[data-tooltip] {
+      cursor: help;
+    }
+    .field-tooltip {
+      position: fixed;
+      z-index: 2000;
+      max-width: min(340px, calc(100vw - 16px));
+      padding: 9px 12px;
+      border: 1px solid var(--border-color);
+      border-radius: 9px;
+      background: var(--floating-surface);
+      color: var(--text-primary);
+      box-shadow: var(--floating-shadow);
+      font-size: 12px;
+      line-height: 1.55;
+      letter-spacing: 0.01em;
+      overflow-wrap: anywhere;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(4px) scale(0.98);
+      transform-origin: center bottom;
+      transition:
+        opacity 140ms var(--ease-out-strong),
+        transform 180ms var(--ease-out-strong),
+        visibility 0s linear 180ms;
+      will-change: opacity, transform;
+    }
+    .field-tooltip.is-visible {
+      pointer-events: auto;
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0) scale(1);
+      transition:
+        opacity 160ms var(--ease-out-strong),
+        transform 200ms var(--ease-out-strong),
+        visibility 0s;
+    }
+    .field-tooltip::after {
+      content: "";
+      position: absolute;
+      left: var(--arrow-x, 50%);
+      width: 0;
+      height: 0;
+      border: 6px solid transparent;
+      transform: translateX(-50%);
+    }
+    .field-tooltip.is-above::after {
+      bottom: -6px;
+      border-top-color: var(--floating-surface);
+      border-bottom-width: 0;
+    }
+    .field-tooltip.is-below::after {
+      top: -6px;
+      border-bottom-color: var(--floating-surface);
+      border-top-width: 0;
+    }
     .field-hint-mono {
       font-family: var(--font-mono);
       font-size: 12px;
@@ -2153,6 +2219,7 @@
       display: flex;
       align-items: center;
       justify-content: flex-end;
+      align-self: center;
       flex-shrink: 0;
     }
 
@@ -4496,6 +4563,8 @@
       if (tabId === "overview") {
         syncSegmentedIndicator(el("siteSegmented"), true);
         syncSegmentedIndicator(el("viewSegmented"), true);
+      } else if (tabId === "config") {
+        syncFieldHintTooltips();
       } else if (tabId === "usage") {
         if (lastUsageData) {
           usageRefreshTimer = setTimeout(() => {
@@ -5067,6 +5136,107 @@
       }
     }
 
+    let fieldTooltipEl = null;
+    let fieldTooltipTarget = null;
+    let fieldTooltipShowTimer = 0;
+    let fieldTooltipHideTimer = 0;
+
+    function ensureFieldTooltip() {
+      if (fieldTooltipEl) return fieldTooltipEl;
+      fieldTooltipEl = document.createElement("div");
+      fieldTooltipEl.id = "fieldHintTooltip";
+      fieldTooltipEl.className = "field-tooltip";
+      fieldTooltipEl.setAttribute("role", "tooltip");
+      fieldTooltipEl.setAttribute("aria-hidden", "true");
+      fieldTooltipEl.addEventListener("pointerenter", () => {
+        clearTimeout(fieldTooltipHideTimer);
+      });
+      fieldTooltipEl.addEventListener("pointerleave", scheduleFieldTooltipHide);
+      document.body.appendChild(fieldTooltipEl);
+      return fieldTooltipEl;
+    }
+
+    function showFieldTooltip(target) {
+      const text = target && target.dataset ? target.dataset.tooltip : "";
+      if (!text) return;
+      fieldTooltipTarget = target;
+      const tip = ensureFieldTooltip();
+      tip.classList.remove("is-visible", "is-above", "is-below");
+      tip.textContent = text;
+      const tipW = tip.offsetWidth;
+      const tipH = tip.offsetHeight;
+      const rect = target.getBoundingClientRect();
+      const gap = 10;
+      const spaceAbove = rect.top;
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const placeAbove = spaceAbove >= tipH + gap + 8 || spaceAbove >= spaceBelow;
+      let top = placeAbove ? rect.top - tipH - gap : rect.bottom + gap;
+      top = Math.min(Math.max(8, top), window.innerHeight - tipH - 8);
+      let left = rect.left + (rect.width - tipW) / 2;
+      left = Math.min(Math.max(8, left), window.innerWidth - tipW - 8);
+      const arrowX = Math.min(Math.max(rect.left + rect.width / 2 - left, 14), tipW - 14);
+      tip.classList.add(placeAbove ? "is-above" : "is-below");
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+      tip.style.setProperty("--arrow-x", `${arrowX}px`);
+      tip.setAttribute("aria-hidden", "false");
+      tip.classList.add("is-visible");
+    }
+
+    function hideFieldTooltip() {
+      clearTimeout(fieldTooltipShowTimer);
+      clearTimeout(fieldTooltipHideTimer);
+      fieldTooltipTarget = null;
+      if (!fieldTooltipEl) return;
+      fieldTooltipEl.classList.remove("is-visible");
+      fieldTooltipEl.setAttribute("aria-hidden", "true");
+    }
+
+    function scheduleFieldTooltipShow(target) {
+      clearTimeout(fieldTooltipHideTimer);
+      if (fieldTooltipTarget === target && fieldTooltipEl && fieldTooltipEl.classList.contains("is-visible")) return;
+      clearTimeout(fieldTooltipShowTimer);
+      fieldTooltipShowTimer = setTimeout(() => showFieldTooltip(target), 220);
+    }
+
+    function scheduleFieldTooltipHide() {
+      clearTimeout(fieldTooltipShowTimer);
+      clearTimeout(fieldTooltipHideTimer);
+      fieldTooltipHideTimer = setTimeout(hideFieldTooltip, 140);
+    }
+
+    document.addEventListener("pointerover", (event) => {
+      const hint = event.target && event.target.closest ? event.target.closest(".field-hint[data-tooltip]") : null;
+      if (hint) scheduleFieldTooltipShow(hint);
+    });
+    document.addEventListener("pointerout", (event) => {
+      const hint = event.target && event.target.closest ? event.target.closest(".field-hint[data-tooltip]") : null;
+      if (!hint) return;
+      const related = event.relatedTarget;
+      if (related && related.closest && related.closest("#fieldHintTooltip")) return;
+      scheduleFieldTooltipHide();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") hideFieldTooltip();
+    });
+    window.addEventListener("scroll", hideFieldTooltip, true);
+
+    function syncFieldHintTooltips() {
+      document.querySelectorAll(".field-row .field-hint").forEach((hint) => {
+        const text = hint.textContent.trim();
+        hint.removeAttribute("title");
+        if (!text) {
+          delete hint.dataset.tooltip;
+          return;
+        }
+        if (hint.scrollHeight > hint.clientHeight + 1) {
+          hint.dataset.tooltip = text;
+        } else {
+          delete hint.dataset.tooltip;
+        }
+      });
+    }
+
     function updateWindowPreview(hhmm) {
       const preview = el("windowPreview");
       const input = el("cfgAnchorTime");
@@ -5176,6 +5346,7 @@
           statusEl.className = "floating-bar-status";
         }
       }
+      syncFieldHintTooltips();
     }
 
     function applyConfigToForm(cfg, scheduler) {
@@ -5218,6 +5389,7 @@
         badge.className = "schedule-pill " + (scheduler.enabled ? "active" : "paused");
         badgeTxt.textContent = scheduler.enabled ? `自动调度 ${savedConfigSnapshot.auto_checkin_time}` : "调度已暂停";
       }
+      syncFieldHintTooltips();
     }
 
     function resetConfigForm() {
@@ -6159,7 +6331,10 @@
     }
 
     // ---- Boot ----
-    window.addEventListener("resize", () => syncAllIndicators(true));
+    window.addEventListener("resize", () => {
+      syncAllIndicators(true);
+      syncFieldHintTooltips();
+    });
     if (typeof ResizeObserver === "function") {
       const indicatorObserver = new ResizeObserver(() => syncAllIndicators(true));
       ["tabsStrip", "siteSegmented", "viewSegmented", "modelTierSegmented"].forEach(id => {

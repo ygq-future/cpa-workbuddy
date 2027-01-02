@@ -2,6 +2,7 @@ package workbuddy
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -128,9 +129,7 @@ func (s *Service) allFreeQuotaExhausted(siteID, canonicalModel, selfAuthID strin
 	}
 	s.freeGuardMu.Lock()
 	accounts := make(map[string]freeGuardAccount, len(s.freeGuardAccounts)+1)
-	for authID, acct := range s.freeGuardAccounts {
-		accounts[authID] = acct
-	}
+	maps.Copy(accounts, s.freeGuardAccounts)
 	s.freeGuardMu.Unlock()
 	if _, exists := accounts[selfAuthID]; !exists {
 		if acct, ok := newFreeGuardAccount(selfAuthID, siteID, selfStored); ok {

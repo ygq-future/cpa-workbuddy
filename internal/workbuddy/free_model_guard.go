@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 )
 
 const freeModelGuardErrorCode = "paid_model_blocked"
@@ -77,6 +78,7 @@ func (s *Service) replaceFreeGuardAccounts(accounts map[string]freeGuardAccount)
 	s.freeGuardMu.Lock()
 	s.freeGuardAccounts = accounts
 	s.freeGuardHydrated = true
+	s.freeGuardHydratedAt = time.Now()
 	s.freeGuardMu.Unlock()
 }
 
@@ -122,6 +124,7 @@ func (s *Service) ensureFreeGuardHydrated(call func(string, []byte) ([]byte, err
 		}
 	}
 	s.freeGuardHydrated = true
+	s.freeGuardHydratedAt = time.Now()
 	s.freeGuardMu.Unlock()
 }
 
@@ -136,6 +139,17 @@ func accountBlocksRequestedModel(stored credential, authID, requestedModel strin
 	history := stored.ModelSnapshot.FreeHistory
 	if !modelFreeHistoryMatches(history, cfg.SmartModelAggregation, requestedModel) ||
 		modelFreeHistoryAllowed(history, requestedModel) {
+		return false
+	}
+	// The free marker is still present when the account keeps offering a free
+	// variant; routing to the paid variant is then only a free-quota-exhaustion
+	// fallback, not a silent downgrade. For an explicit suffixed variant the
+	// exact model must remain free.
+	if requestedModel == canonicalModelID(requestedModel) {
+		if set, ok := accountCatalogVariants(stored, authID, requestedModel); ok && set.free != nil {
+			return false
+		}
+	} else if exact := accountChatModel(stored, authID, requestedModel); exact != nil && catalogModelIsFree(exact) {
 		return false
 	}
 	upstream := requestedModel

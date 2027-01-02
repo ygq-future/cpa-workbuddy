@@ -33,17 +33,20 @@ type executorRequest struct {
 }
 
 type preparedChat struct {
-	request       hostRequest
-	model         string
-	upstreamModel string
-	toolNames     map[string]string
-	messages      bool
-	body          map[string]json.RawMessage
-	key           chatStrategyKey
-	strategy      chatStrategy
-	tried         chatStrategy
-	translation   *chatTranslation
-	catalog       *CatalogModel
+	request        hostRequest
+	model          string
+	upstreamModel  string
+	toolNames      map[string]string
+	messages       bool
+	body           map[string]json.RawMessage
+	key            chatStrategyKey
+	strategy       chatStrategy
+	tried          chatStrategy
+	translation    *chatTranslation
+	catalog        *CatalogModel
+	stored         credential
+	chosen         site
+	requestedModel string
 }
 
 const maxChatPayload = 32 << 20
@@ -78,7 +81,11 @@ func (s *Service) prepareChat(req executorRequest, call func(string, []byte) ([]
 	}
 	model := requestedModel
 	if s.smartModelAggregationEnabled() {
-		model = resolveUpstreamCatalogModel(stored, req.AuthID, requestedModel)
+		resolved, err := s.resolveSmartUpstreamModel(stored, req.AuthID, chosen, requestedModel, call)
+		if err != nil {
+			return preparedChat{}, err
+		}
+		model = resolved
 	}
 	native := messagesModel(chosen.id, model)
 	format := "openai"
@@ -106,6 +113,12 @@ func (s *Service) prepareChat(req executorRequest, call func(string, []byte) ([]
 		prepared.translation = translation
 		prepared.upstreamModel = model
 		prepared.catalog = capabilities
+		prepared.stored = stored
+		prepared.chosen = chosen
+		prepared.requestedModel = requestedModel
+		if err == nil {
+			prepared.body = body
+		}
 		return prepared, err
 	}
 	if nonemptyChatValue(body["thinking"]) {
@@ -189,9 +202,12 @@ func (s *Service) prepareChat(req executorRequest, call func(string, []byte) ([]
 	prepared := preparedChat{
 		request: hostRequest{Method: http.MethodPost, URL: chosen.endpoint + "/v2/chat/completions", Headers: headers, HostCallbackID: req.HostCallbackID},
 		model:   req.Model, upstreamModel: model, toolNames: toolNames, body: body,
-		key:         chatStrategyKey{site: chosen.id, account: req.AuthID, model: req.Model, system: chatSystemKey(body)},
-		translation: translation,
-		catalog:     capabilities,
+		key:            chatStrategyKey{site: chosen.id, account: req.AuthID, model: req.Model, system: chatSystemKey(body)},
+		translation:    translation,
+		catalog:        capabilities,
+		stored:         stored,
+		chosen:         chosen,
+		requestedModel: requestedModel,
 	}
 	if err := prepared.applyStrategy(s.compatibility.strategy(prepared.key)); err != nil {
 		return preparedChat{}, err

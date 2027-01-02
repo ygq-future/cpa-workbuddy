@@ -245,7 +245,7 @@ func filterCatalogModels(siteID string, models []CatalogModel) []CatalogModel {
 }
 
 var catalogRegionSuffixes = []string{
-	"-free", "-sg", "-hk", "-us", "-jp", "-cn", "-tw", "-kr", "-eu",
+	"-free", "-paid", "-sg", "-hk", "-us", "-jp", "-cn", "-tw", "-kr", "-eu",
 }
 
 func canonicalModelID(id string) string {
@@ -400,6 +400,41 @@ func aggregateCatalogModels(models []CatalogModel) []CatalogModel {
 		out = append(out, m)
 	}
 	return out
+}
+
+// catalogVariantSet groups one account's catalog entries sharing a canonical
+// model ID. Free and paid variants can coexist (for example deepseek-v4.1-flash
+// and deepseek-v4.1-flash-sg) and are routed between by the free-quota fallback.
+type catalogVariantSet struct {
+	canonical string
+	exact     *CatalogModel
+	free      *CatalogModel
+	paid      *CatalogModel
+}
+
+// accountCatalogVariants inspects the account's persisted model snapshot and
+// returns its exact/free/paid variants for requestedModel's canonical ID.
+func accountCatalogVariants(stored credential, authID, requestedModel string) (catalogVariantSet, bool) {
+	if stored.ModelDiscoveryFailure != "" || !validModelSnapshot(stored.ModelSnapshot, authID, stored.Site) {
+		return catalogVariantSet{}, false
+	}
+	set := catalogVariantSet{canonical: canonicalModelID(requestedModel)}
+	for i := range stored.ModelSnapshot.Models {
+		m := &stored.ModelSnapshot.Models[i]
+		if m.ID == requestedModel {
+			set.exact = m
+		}
+		if canonicalModelID(m.ID) != set.canonical {
+			continue
+		}
+		if set.free == nil && catalogModelIsFree(m) {
+			set.free = m
+		}
+		if set.paid == nil && !catalogModelIsFree(m) {
+			set.paid = m
+		}
+	}
+	return set, true
 }
 
 func resolveUpstreamCatalogModel(stored credential, authID, requestedModel string) string {

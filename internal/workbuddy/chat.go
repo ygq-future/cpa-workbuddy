@@ -204,7 +204,8 @@ func (s *Service) execute(ctx context.Context, method string, raw []byte, call f
 			closeErr := cleanup()
 			if readErr != nil {
 				finish()
-				return nil, errors.Join(s.noteModelCooldown(req.AuthID, req.Model, chatHTTPFailure(opened.StatusCode, opened.Headers, body)), readErr, closeErr)
+				failureErr := chatHTTPFailure(opened.StatusCode, opened.Headers, body)
+				return nil, errors.Join(s.noteChatFailure(req.AuthID, req.Model, &prepared, failureErr), readErr, closeErr)
 			}
 			if closeErr != nil {
 				lease.reportCleanup("upstream", closeErr)
@@ -234,8 +235,20 @@ func (s *Service) execute(ctx context.Context, method string, raw []byte, call f
 				}
 				continue
 			}
+			failureErr := chatHTTPFailure(opened.StatusCode, opened.Headers, body)
+			s.noteChatFailure(req.AuthID, req.Model, &prepared, failureErr)
+			if switched, switchErr := s.switchToPaidWhenFreeExhausted(req, &prepared, call); switchErr != nil {
+				finish()
+				return nil, errors.Join(switchErr, closeErr)
+			} else if switched {
+				if guardErr := s.enforceCreditGuard(ctx, req, call, prepared); guardErr != nil {
+					finish()
+					return nil, errors.Join(guardErr, closeErr)
+				}
+				continue
+			}
 			finish()
-			return nil, errors.Join(s.noteModelCooldown(req.AuthID, req.Model, chatHTTPFailure(opened.StatusCode, opened.Headers, body)), closeErr)
+			return nil, errors.Join(failureErr, closeErr)
 		}
 		if ctx.Err() != nil {
 			closeErr := cleanup()
